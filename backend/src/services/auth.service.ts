@@ -1,0 +1,49 @@
+import bcrypt from 'bcrypt'
+import jwt from 'jsonwebtoken'
+import { UserRole } from '../generated/prisma/client.js'
+import { env } from '../config/env.js'
+import { prisma } from '../config/database.js'
+import { AppError } from './app-error.js'
+import type { LoginInput, RegisterInput } from '../schemas/auth.schema.js'
+
+const passwordRounds = 12
+
+function createAccessToken(user: { id: string; role: UserRole }): string {
+  return jwt.sign({ role: user.role }, env.JWT_SECRET, {
+    algorithm: 'HS256',
+    expiresIn: '12h',
+    subject: user.id,
+  })
+}
+
+export async function registerAdmin(input: RegisterInput) {
+  const passwordHash = await bcrypt.hash(input.password, passwordRounds)
+
+  const user = await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT pg_advisory_xact_lock(681204);`
+    const adminCount = await transaction.user.count({ where: { role: UserRole.ADMIN } })
+
+    if (adminCount > 0) {
+      throw new AppError('O cadastro inicial já foi concluído.', 409, 'ADMIN_ALREADY_REGISTERED')
+    }
+
+    return transaction.user.create({
+      data: { name: input.name, email: input.email, passwordHash },
+      select: { id: true, name: true, email: true, role: true, createdAt: true },
+    })
+  })
+
+  return { user, accessToken: createAccessToken(user) }
+}
+
+export async function login(input: LoginInput) {
+  const user = await prisma.user.findUnique({ where: { email: input.email } })
+  const passwordMatches = user ? await bcrypt.compare(input.password, user.passwordHash) : false
+
+  if (!user || !passwordMatches || user.role !== UserRole.ADMIN) {
+    throw new AppError('E-mail ou senha inválidos.', 401, 'INVALID_CREDENTIALS')
+  }
+
+  const safeUser = { id: user.id, name: user.name, email: user.email, role: user.role }
+  return { user: safeUser, accessToken: createAccessToken(user) }
+}

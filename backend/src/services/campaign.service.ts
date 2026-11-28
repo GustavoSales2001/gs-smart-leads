@@ -1,0 +1,74 @@
+import { CampaignStatus, Prisma } from '../generated/prisma/client.js'
+import { prisma } from '../config/database.js'
+import type { CreateCampaignInput, UpdateCampaignInput } from '../schemas/campaign.schema.js'
+import { AppError } from './app-error.js'
+
+function getScheduledAt(value: string | null | undefined) {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  const date = new Date(value)
+  if (date.getTime() <= Date.now()) {
+    throw new AppError('A data de agendamento deve estar no futuro.', 400, 'INVALID_SCHEDULE')
+  }
+  return date
+}
+
+export async function listCampaigns(
+  ownerId: string,
+  options: { page: number; limit: number; status?: CampaignStatus },
+) {
+  const where: Prisma.CampaignWhereInput = {
+    ownerId,
+    ...(options.status ? { status: options.status } : {}),
+  }
+  const skip = (options.page - 1) * options.limit
+  const [items, total] = await prisma.$transaction([
+    prisma.campaign.findMany({ where, skip, take: options.limit, orderBy: { createdAt: 'desc' } }),
+    prisma.campaign.count({ where }),
+  ])
+
+  return {
+    items,
+    pagination: { page: options.page, limit: options.limit, total, totalPages: Math.ceil(total / options.limit) },
+  }
+}
+
+export async function createCampaign(input: CreateCampaignInput, ownerId: string) {
+  const scheduledAt = getScheduledAt(input.scheduledAt)
+  const status = input.status ?? (scheduledAt ? CampaignStatus.SCHEDULED : CampaignStatus.DRAFT)
+
+  return prisma.campaign.create({
+    data: {
+      name: input.name,
+      messageTemplate: input.messageTemplate,
+      status,
+      ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+      ownerId,
+    },
+  })
+}
+
+export async function updateCampaign(id: string, input: UpdateCampaignInput, ownerId: string) {
+  const existing = await prisma.campaign.findFirst({ where: { id, ownerId } })
+  if (!existing) throw new AppError('Campanha não encontrada.', 404, 'CAMPAIGN_NOT_FOUND')
+
+  const scheduledAt = getScheduledAt(input.scheduledAt)
+  const resultingStatus = input.status ?? existing.status
+  const resultingScheduledAt = scheduledAt === undefined ? existing.scheduledAt : scheduledAt
+  if (
+    resultingStatus === CampaignStatus.SCHEDULED
+    && (!resultingScheduledAt || resultingScheduledAt.getTime() <= Date.now())
+  ) {
+    throw new AppError('Uma campanha agendada precisa ter uma data futura.', 400, 'SCHEDULE_REQUIRED')
+  }
+
+  return prisma.campaign.update({
+    where: { id },
+    data: {
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.messageTemplate !== undefined ? { messageTemplate: input.messageTemplate } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+    },
+  })
+}
