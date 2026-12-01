@@ -37,9 +37,14 @@ app.use(pinoHttp({
     return `${request.method} ${routed.route?.path ? `${routed.baseUrl || ''}${routed.route.path}` : 'unmatched'} completed (${response.statusCode})`
   },
 }))
+app.use((req, res, next) => {
+  res.setHeader('X-Request-ID', String(req.id))
+  next()
+})
 app.use(helmet())
 app.use(cors({
   credentials: true,
+  exposedHeaders: ['x-request-id'],
   origin: (origin, callback) => {
     if (!origin || env.CORS_ORIGIN.includes(origin)) {
       callback(null, true)

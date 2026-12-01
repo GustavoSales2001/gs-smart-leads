@@ -21,7 +21,7 @@ export async function registerAdmin(input: RegisterInput) {
   const passwordHash = await bcrypt.hash(input.password, passwordRounds)
 
   const user = await prisma.$transaction(async (transaction) => {
-    await transaction.$queryRaw`SELECT pg_advisory_xact_lock(681204);`
+    await transaction.$executeRaw`SELECT pg_advisory_xact_lock(681204);`
     const adminCount = await transaction.user.count({ where: { role: UserRole.ADMIN } })
 
     if (adminCount > 0) {

@@ -29,7 +29,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const payload = await response.json().catch(() => ({}))
   if (!response.ok) {
     if (response.status === 401) clearToken()
-    throw new Error(payload?.error?.message || 'Falha ao comunicar com a API.')
+    const apiError = payload?.error as { code?: string; message?: string; details?: { path?: string; message: string }[] } | undefined
+    if (response.status === 400 && apiError?.details?.length) {
+      throw new Error(`Confira os dados informados: ${apiError.details.map((item) => item.message).join(' ')}`)
+    }
+    if (response.status >= 500) {
+      const action = path.includes('/auth/register') ? 'criar o administrador' : path.includes('/auth/login') ? 'entrar' : 'concluir a operação'
+      const requestId = response.headers.get('x-request-id')
+      const reference = requestId ? ` Referência: ${requestId}.` : ` Código: ${apiError?.code || response.status}.`
+      throw new Error(`Não foi possível ${action} agora. O serviço encontrou uma falha interna. Tente novamente mais tarde ou informe este código ao suporte.${reference}`)
+    }
+    throw new Error(apiError?.message || 'Falha ao comunicar com a API.')
   }
   return payload as T
 }
