@@ -75,6 +75,7 @@ model User {
   messages      Message[]      @relation("MessageAuthor")
   notifications Notification[]
   campaigns     Campaign[]
+  prospectingSearches ProspectingSearch[]
 
   @@index([createdAt])
 }
@@ -96,6 +97,9 @@ model Lead {
   createdBy       User?          @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
   history         LeadHistory[]
   conversations   Conversation[]
+  cnpj            String?                 @unique @db.VarChar(14)
+  prospectingBusinessId String?            @unique @db.Uuid
+  prospectingBusiness ProspectingBusiness? @relation(fields: [prospectingBusinessId], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
   @@index([createdById, createdAt])
@@ -182,4 +186,73 @@ model Campaign {
 
   @@index([ownerId, status, createdAt])
   @@index([status, scheduledAt])
+}
+
+enum ProspectingSearchStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model ProspectingSearch {
+  id              String                  @id @default(uuid()) @db.Uuid
+  userId          String                  @db.Uuid
+  runningUserId   String?                 @unique @db.Uuid
+  city            String                  @db.VarChar(120)
+  state           String                  @db.VarChar(100)
+  segment         String                  @db.VarChar(60)
+  keyword         String?                 @db.VarChar(120)
+  status          ProspectingSearchStatus @default(RUNNING)
+  resultCount     Int                     @default(0)
+  enrichmentCount Int                    @default(0)
+  createdAt       DateTime                @default(now()) @db.Timestamptz(3)
+  completedAt     DateTime?               @db.Timestamptz(3)
+  user            User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  results         ProspectingSearchItem[]
+
+  @@index([userId, createdAt])
+}
+
+model ProspectingBusiness {
+  id            String                  @id @default(uuid()) @db.Uuid
+  osmId         String                  @unique @db.VarChar(50)
+  source        String                  @default("OpenStreetMap") @db.VarChar(40)
+  osmUrl        String                  @db.VarChar(300)
+  name          String                  @db.VarChar(180)
+  category      String?                 @db.VarChar(120)
+  address       String?
+  neighborhood  String?                 @db.VarChar(120)
+  city          String?                 @db.VarChar(120)
+  state         String?                 @db.VarChar(100)
+  postalCode    String?                 @db.VarChar(20)
+  latitude      Float?
+  longitude     Float?
+  phone         String?                 @db.VarChar(80)
+  whatsapp      String?                 @db.VarChar(120)
+  website       String?                 @db.VarChar(500)
+  email         String?                 @db.VarChar(254)
+  socialLinks   Json?
+  cnpj          String?                 @db.VarChar(14)
+  cnpjData      Json?
+  cnpjSource    String?                 @db.VarChar(40)
+  enrichedAt    DateTime?               @db.Timestamptz(3)
+  firstSeenAt   DateTime                @default(now()) @db.Timestamptz(3)
+  lastSeenAt    DateTime                @updatedAt @db.Timestamptz(3)
+  lead          Lead?
+  searches      ProspectingSearchItem[]
+
+  @@index([cnpj])
+  @@index([city, state, category])
+}
+
+model ProspectingSearchItem {
+  searchId   String             @db.Uuid
+  businessId String             @db.Uuid
+  position   Int
+  search     ProspectingSearch  @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  business   ProspectingBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@id([searchId, businessId])
+  @@unique([searchId, position])
+  @@index([businessId])
 }

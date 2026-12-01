@@ -13,6 +13,10 @@ const envSchema = z.object({
     value.split(',').map((origin) => origin.trim()).filter(Boolean)
   )),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  OVERPASS_API_URL: z.string().url().default('https://overpass-api.de/api/interpreter'),
+  OVERPASS_FALLBACK_API_URL: z.string().url().default('https://ovp.dresel.systems/api-sa/interpreter'),
+  NOMINATIM_API_URL: z.string().url().default('https://nominatim.openstreetmap.org/search'),
+  PROSPECTING_USER_AGENT: z.string().min(8).default('GS Smart Leads/1.0 (https://gs-smart-leads-production.up.railway.app)'),
 })
 
 const parsedEnv = envSchema.safeParse(process.env)

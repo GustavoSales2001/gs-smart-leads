@@ -81,10 +81,22 @@ Todas as rotas abaixo, exceto health e autenticação, exigem JWT:
 | GET, POST | `/api/campaigns` | Listar e criar campanhas |
 | PATCH | `/api/campaigns/:id` | Editar campanha ou agendamento |
 | DELETE | `/api/campaigns/:id` | Excluir campanha do administrador autenticado |
+| GET | `/api/prospecting/usage` | Consumo de pesquisas, resultados e enriquecimentos do dia |
+| POST | `/api/prospecting/search` | Pesquisa autenticada por cidade, estado, segmento e palavra-chave |
+| POST | `/api/prospecting/searches/:searchId/businesses/:businessId/enrich` | Consultar CNPJ explicitamente conhecido no openCNPJ |
+| POST | `/api/prospecting/searches/:searchId/businesses/:businessId/lead` | Adicionar estabelecimento pesquisado aos leads |
 
 Listagens aceitam `page` e `limit` (máximo 100); leads também aceitam `status` e `search`. A API valida bodies com Zod e responde erros no formato `{ "error": { "code": "...", "message": "..." } }`.
 
 Ao cadastrar ou classificar um lead como `INTERESTED`, a API registra uma notificação interna e um item no histórico na mesma transação. As mensagens `OUTBOUND` são armazenadas com status `QUEUED`; nenhum transporte ou envio real está implementado.
+
+## Prospecção pública
+
+A busca de estabelecimentos usa a [Overpass API](https://overpass-api.de/) (com fallback regional da América do Sul quando a instância primária responde 502/503/504) e geocodifica cidade/estado pelo [Nominatim](https://nominatim.openstreetmap.org/). Ela só começa por ação do usuário, limita resultados a 20, usa cache local, serializa chamadas à Overpass e respeita o intervalo de pelo menos 1,1 segundo do Nominatim. Configure `OVERPASS_API_URL`, `OVERPASS_FALLBACK_API_URL`, `NOMINATIM_API_URL` e um `PROSPECTING_USER_AGENT` identificável para trocar endpoints sem alterar código. Os serviços públicos podem ficar lentos, limitar ou bloquear consultas; a API devolve erro recuperável e não substitui fontes próprias para alto volume.
+
+Cada busca e seus resultados são persistidos no PostgreSQL, associados ao usuário, com IDs OSM únicos e deduplicação por identificador, telefone, e-mail ou nome/endereço. Existe no máximo uma busca ativa por usuário. A API limita a cinco tentativas de enriquecimento por busca e aplica rate limit à rota. CNPJ nunca é inferido: só é consultado se vier explicitamente nas tags do OSM e passar validação de dígitos ou se o usuário informar o número confirmado. O resultado resumido e a data da consulta são armazenados; respostas de CNPJ inválido, não encontrado, limite excedido e indisponibilidade são tratados sem apagar resultados da pesquisa.
+
+As mensagens de atribuição exibem `© OpenStreetMap contributors · ODbL`. Os dados OSM estão sob [Open Database License (ODbL)](https://www.openstreetmap.org/copyright); a redistribuição de bases derivadas pode exigir atribuição e compartilhamento sob os termos da licença. Os dados do openCNPJ vêm de bases públicas, podem estar defasados e não substituem certidões nem consulta oficial da Receita Federal. Nenhuma mensagem é enviada automaticamente.
 
 ## Estrutura
 

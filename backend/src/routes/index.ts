@@ -5,6 +5,7 @@ import { campaignRouter } from './campaign.routes.js'
 import { conversationRouter } from './conversation.routes.js'
 import { leadRouter } from './lead.routes.js'
 import { notificationRouter } from './notification.routes.js'
+import { prospectingRouter } from './prospecting.routes.js'
 
 export const apiRouter = Router()
 
@@ -14,3 +15,4 @@ apiRouter.use('/leads', leadRouter)
 apiRouter.use('/conversations', conversationRouter)
 apiRouter.use('/notifications', notificationRouter)
 apiRouter.use('/campaigns', campaignRouter)
+apiRouter.use('/prospecting', prospectingRouter)
