@@ -17,7 +17,24 @@ app.use(pinoHttp({
   logger,
   genReqId: (request) => {
     const requestId = request.headers['x-request-id']
-    return typeof requestId === 'string' && requestId.length <= 100 ? requestId : randomUUID()
+    return typeof requestId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId) ? requestId : randomUUID()
+  },
+  // Never serialize headers, bodies, query strings, or response content.
+  serializers: {
+    req: (request) => {
+      const routed = request as typeof request & { baseUrl?: string; route?: { path: string }; path?: string }
+      return {
+        id: request.id,
+        method: request.method,
+        route: routed.route?.path ? `${routed.baseUrl || ''}${routed.route.path}` : 'unmatched',
+      }
+    },
+    res: (response) => ({ statusCode: response.statusCode }),
+  },
+  customLogLevel: () => 'info',
+  customSuccessMessage: (request, response) => {
+    const routed = request as typeof request & { route?: { path: string }; path?: string }
+    return `${request.method} ${routed.route?.path ? `${routed.baseUrl || ''}${routed.route.path}` : 'unmatched'} completed (${response.statusCode})`
   },
 }))
 app.use(helmet())

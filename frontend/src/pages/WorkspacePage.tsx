@@ -1,16 +1,23 @@
 import { useState } from 'react'
 import {
-  ArrowRight, Check, ChevronDown, CirclePlay, Filter, Globe2, Plus, Search, Settings2,
+  ArrowRight, Check, ChevronDown, Filter, Globe2, Plus, Search, Settings2,
   Sparkles, Target, Users, WandSparkles,
 } from 'lucide-react'
 import { Avatar } from '../components/Avatar'
 import type { Lead, PageId } from '../types'
+import type { ApiCampaign } from '../api'
 
 type Props = {
   page: PageId
   leads: Lead[]
+  campaigns: ApiCampaign[]
   onAddLead: () => void
   onCreateCampaign: () => void
+  onStartConversation: (id: string) => void
+  onUpdateLead: (id: string, status: 'NEW' | 'CONTACTED' | 'INTERESTED' | 'PROPOSAL_SENT' | 'CONVERTED' | 'LOST') => void
+  onDeleteLead: (id: string) => void
+  onUpdateCampaign: (id: string, status: string) => void
+  onDeleteCampaign: (id: string) => void
   onNavigate: (page: PageId) => void
   onToast: (message: string) => void
 }
@@ -23,7 +30,7 @@ const sectionContent: Record<Exclude<PageId, 'dashboard' | 'conversations'>, { e
   settings: { eyebrow: 'PREFERÊNCIAS DO WORKSPACE', title: 'Configurações', description: 'Gerencie suas preferências e personalize sua experiência.' },
 }
 
-export function WorkspacePage({ page, leads, onAddLead, onCreateCampaign, onNavigate, onToast }: Props) {
+export function WorkspacePage({ page, leads, campaigns, onAddLead, onCreateCampaign, onStartConversation, onUpdateLead, onDeleteLead, onUpdateCampaign, onDeleteCampaign, onNavigate, onToast }: Props) {
   const [settings, setSettings] = useState({ notifications: true, dailySummary: false, aiSuggestions: true })
   const [aiGenerated, setAiGenerated] = useState(false)
   const content = sectionContent[page as keyof typeof sectionContent]
@@ -36,15 +43,14 @@ export function WorkspacePage({ page, leads, onAddLead, onCreateCampaign, onNavi
     </div>
     {page === 'leads' && <section className="panel workspace-panel">
       <div className="list-toolbar"><label className="local-search"><Search size={15} /><span>Leads filtrados pela pesquisa do cabeçalho</span></label><button className="button button-secondary small-button" type="button" onClick={() => onToast('Filtros de leads: status, origem e período.')}><Filter size={15} /> Filtros <ChevronDown size={14} /></button></div>
-      <div className="table-scroll"><table className="leads-table"><thead><tr><th>CONTATO</th><th>SEGMENTO</th><th>STATUS</th><th>VALOR ESTIMADO</th><th /></tr></thead><tbody>{leads.map((lead) => <tr key={lead.id}><td><div className="lead-person"><Avatar initials={lead.initials} color={lead.color} /><span><strong>{lead.name}</strong><small>{lead.company}</small></span></div></td><td>{lead.segment}</td><td><span className={`lead-status status-${lead.status.toLowerCase().replaceAll(' ', '-')}`}><i />{lead.status}</span></td><td className="value-cell">{lead.value}</td><td><button className="subtle-icon-button row-action" type="button" aria-label={`Ver conversa com ${lead.name}`} onClick={() => onNavigate('conversations')}><ArrowRight size={16} /></button></td></tr>)}</tbody></table></div>
+      <div className="table-scroll"><table className="leads-table"><thead><tr><th>CONTATO</th><th>SEGMENTO</th><th>STATUS</th><th>VALOR ESTIMADO</th><th>AÇÕES</th></tr></thead><tbody>{leads.map((lead) => <tr key={lead.id}><td><div className="lead-person"><Avatar initials={lead.initials} color={lead.color} /><span><strong>{lead.name}</strong><small>{lead.company}</small></span></div></td><td>{lead.segment}</td><td><select aria-label={`Status de ${lead.name}`} value={({ 'Novo': 'NEW', 'Em conversa': 'CONTACTED', 'Interessado': 'INTERESTED', 'Proposta enviada': 'PROPOSAL_SENT', 'Convertido': 'CONVERTED', 'Perdido': 'LOST' } as Record<string, string>)[lead.status] || 'NEW'} onChange={(event) => onUpdateLead(lead.id, event.target.value as 'NEW' | 'CONTACTED' | 'INTERESTED' | 'PROPOSAL_SENT' | 'CONVERTED' | 'LOST')}><option value="NEW">Novo</option><option value="CONTACTED">Em conversa</option><option value="INTERESTED">Interessado</option><option value="PROPOSAL_SENT">Proposta enviada</option><option value="CONVERTED">Convertido</option><option value="LOST">Perdido</option></select></td><td className="value-cell">{lead.value}</td><td><button className="subtle-icon-button row-action" type="button" aria-label={`Iniciar conversa com ${lead.name}`} onClick={() => onStartConversation(lead.id)}><ArrowRight size={16} /></button><button className="subtle-icon-button row-action" type="button" aria-label={`Excluir ${lead.name}`} onClick={() => onDeleteLead(lead.id)}>×</button></td></tr>)}</tbody></table></div>
     </section>}
     {page === 'prospecting' && <div className="prospecting-grid">
       <section className="panel prospect-search-panel"><div className="prospect-icon"><Target size={20} /></div><h2>Encontre seu próximo cliente</h2><p>Pesquise empresas por segmento, localização e tamanho para criar uma lista de prospecção qualificada.</p><div className="prospect-fields"><label><span>Segmento</span><select defaultValue=""><option value="" disabled>Selecione um segmento</option><option>Arquitetura e design</option><option>Imobiliário</option><option>Consultoria</option><option>Saúde e bem-estar</option></select></label><label><span>Localização</span><div className="input-with-icon"><Globe2 size={15} /><input placeholder="Cidade ou estado" /></div></label></div><button className="button button-primary" type="button" onClick={() => onToast('Busca de demonstração pronta. Conecte sua fonte de dados para ver empresas.')}><Search size={16} /> Encontrar empresas</button></section>
       <section className="panel prospect-tip"><span className="tip-icon"><Sparkles size={17} /></span><h2>Prospecção que faz sentido</h2><p>Use filtros específicos para encontrar negócios que realmente precisam da sua solução.</p><div className="tip-stat"><strong>1.284</strong><span>estabelecimentos já cadastrados</span></div><button className="text-button" type="button" onClick={() => onNavigate('leads')}>Ver meus leads <ArrowRight size={15} /></button></section>
     </div>}
     {page === 'campaigns' && <div className="campaign-grid">
-      <article className="panel campaign-card"><div className="campaign-card-head"><span className="campaign-type-icon"><WandSparkles size={17} /></span><span className="campaign-status running"><i /> Ativa</span></div><h2>Boas-vindas — Novembro</h2><p>Apresentação inicial para novos contatos do segmento de arquitetura.</p><div className="campaign-metrics"><span><strong>248</strong> enviados</span><span><strong>34%</strong> taxa de resposta</span></div><div className="campaign-card-footer"><span>Atualizada há 2 horas</span><button className="text-button" type="button" onClick={() => onToast('Relatório da campanha Boas-vindas — Novembro')}>Ver relatório <ArrowRight size={14} /></button></div></article>
-      <article className="panel campaign-card"><div className="campaign-card-head"><span className="campaign-type-icon campaign-blue"><CirclePlay size={17} /></span><span className="campaign-status draft"><i /> Rascunho</span></div><h2>Reativação de contatos</h2><p>Retome conversas com leads que ainda não responderam.</p><div className="campaign-metrics"><span><strong>86</strong> contatos na lista</span><span><strong>—</strong> taxa de resposta</span></div><div className="campaign-card-footer"><span>Salva há 1 dia</span><button className="text-button" type="button" onClick={() => onToast('Rascunho de campanha aberto para edição.')}>Editar campanha <ArrowRight size={14} /></button></div></article>
+      {campaigns.map((campaign) => <article className="panel campaign-card" key={campaign.id}><div className="campaign-card-head"><span className="campaign-type-icon"><WandSparkles size={17} /></span><span className="campaign-status draft"><i /> {campaign.status}</span></div><h2>{campaign.name}</h2><p>{campaign.messageTemplate}</p><div className="campaign-metrics"><span>{campaign.scheduledAt ? new Date(campaign.scheduledAt).toLocaleString('pt-BR') : 'Sem agendamento'}</span><span>Dados de envio indisponíveis</span></div><div className="campaign-card-footer"><select aria-label={`Status de ${campaign.name}`} value={campaign.status} onChange={(event) => onUpdateCampaign(campaign.id, event.target.value)}><option value="DRAFT">Rascunho</option><option value="SCHEDULED">Agendada</option><option value="ACTIVE">Ativa</option><option value="PAUSED">Pausada</option><option value="COMPLETED">Concluída</option><option value="CANCELLED">Cancelada</option></select><button type="button" className="text-button" onClick={() => onDeleteCampaign(campaign.id)}>Excluir</button></div></article>)}
       <button className="new-campaign-card" type="button" onClick={onCreateCampaign}><span><Plus size={21} /></span><strong>Criar nova campanha</strong><small>Comece uma nova conversa com seus leads</small></button>
     </div>}
     {page === 'ai' && <div className="ai-grid">

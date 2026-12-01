@@ -12,7 +12,7 @@ export const healthCheck: RequestHandler = async (_req, res) => {
       timestamp: new Date().toISOString(),
     })
   } catch (error) {
-    logger.error({ err: error }, 'Health check do banco de dados falhou')
+    logger.error({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'Health check do banco de dados falhou')
     res.status(503).json({
       status: 'unavailable',
       database: 'disconnected',

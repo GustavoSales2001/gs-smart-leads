@@ -8,12 +8,14 @@ type Props = {
   onSearch: (value: string) => void
   notificationOpen: boolean
   notificationRead: boolean
+  notifications: { id: string; title: string; body: string; createdAt: string; readAt: string | null }[]
   onToggleNotifications: () => void
   onCloseNotifications: () => void
+  onReadNotification: (id: string) => void
   onOpenLead: () => void
 }
 
-export function Header({ title, search, onSearch, notificationOpen, notificationRead, onToggleNotifications, onCloseNotifications, onOpenLead }: Props) {
+export function Header({ title, search, onSearch, notificationOpen, notificationRead, notifications, onToggleNotifications, onCloseNotifications, onReadNotification, onOpenLead }: Props) {
   const searchInput = useRef<HTMLInputElement>(null)
   const handleSearch = (event: ChangeEvent<HTMLInputElement>) => onSearch(event.target.value)
 
@@ -47,17 +49,9 @@ export function Header({ title, search, onSearch, notificationOpen, notification
             <>
               <button className="popover-dismiss" aria-label="Fechar notificações" type="button" onClick={onCloseNotifications} />
               <section className="notification-popover">
-                <div className="popover-heading"><div><strong>Notificações</strong><span>Atualizações recentes</span></div><span className="live-dot" /></div>
-                <button className="notification-entry" type="button" onClick={onOpenLead}>
-                  <span className="notification-avatar">MC</span>
-                  <span className="notification-copy"><strong>Novo lead interessado!</strong><span>Mariana Costa respondeu à sua mensagem.</span><small>Há 2 minutos · Studio Forma</small></span>
-                  {!notificationRead && <i />}
-                </button>
-                <button className="notification-entry" type="button" onClick={() => { onCloseNotifications(); }}>
-                  <span className="notification-avatar avatar-blue">RM</span>
-                  <span className="notification-copy"><strong>Proposta visualizada</strong><span>Rafael abriu a proposta comercial.</span><small>Há 38 minutos · Mendes &amp; Co.</small></span>
-                </button>
-                <div className="popover-footer">Você está em dia com tudo ✨</div>
+                <div className="popover-heading"><div><strong>Notificações</strong><span>{notifications.length} atualizações da API</span></div><span className="live-dot" /></div>
+                {notifications.map((item) => <button className="notification-entry" type="button" key={item.id} onClick={() => { if (!item.readAt) onReadNotification(item.id); onOpenLead() }}><span className="notification-avatar">GS</span><span className="notification-copy"><strong>{item.title}</strong><span>{item.body}</span><small>{new Date(item.createdAt).toLocaleString('pt-BR')}</small></span>{!item.readAt && <i />}</button>)}
+                {!notifications.length && <div className="popover-footer">Nenhuma notificação registrada.</div>}
               </section>
             </>
           )}
@@ -65,7 +59,7 @@ export function Header({ title, search, onSearch, notificationOpen, notification
         <span className="topbar-divider" />
         <button className="profile-button" type="button" onClick={() => window.alert('Perfil do administrador · admin@gssolucoes.com.br')}>
           <span className="profile-avatar">GS</span>
-          <span className="profile-copy"><strong>Gustavo Silva</strong><small>Administrador</small></span>
+          <span className="profile-copy"><strong>Conta conectada</strong><small>Administrador</small></span>
           <ChevronDown size={15} />
         </button>
       </div>

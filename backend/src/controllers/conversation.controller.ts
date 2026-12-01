@@ -7,7 +7,7 @@ import {
   updateConversationSchema,
 } from '../schemas/conversation.schema.js'
 import {
-  createConversation, createMessage, listConversations, listMessages, updateConversation,
+  createConversation, createMessage, deleteConversation, listConversations, listMessages, updateConversation,
 } from '../services/conversation.service.js'
 import { getAuthenticatedUser } from '../services/request-user.service.js'
 
@@ -45,4 +45,9 @@ export const addMessage: RequestHandler<{ id: string }> = async (req, res) => {
   const { id: authorId } = getAuthenticatedUser(req)
   const message = await createMessage(req.params.id, input, authorId)
   res.status(201).json({ item: message })
+}
+
+export const remove: RequestHandler<{ id: string }> = async (req, res) => {
+  await deleteConversation(req.params.id)
+  res.status(204).send()
 }

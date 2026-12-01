@@ -38,7 +38,6 @@ export function Sidebar({ activePage, onNavigate }: Props) {
             >
               <Icon size={18} strokeWidth={1.8} />
               <span>{item.label}</span>
-              {item.id === 'conversations' && <span className="nav-count">3</span>}
             </button>
           )
         })}
@@ -46,10 +45,8 @@ export function Sidebar({ activePage, onNavigate }: Props) {
       <div className="sidebar-bottom">
         <div className="plan-card">
           <div className="plan-icon"><Sparkles size={16} /></div>
-          <strong>Plano Pro</strong>
-          <p>Seu time está aproveitando todo o potencial da prospecção inteligente.</p>
-          <div className="plan-progress"><span /></div>
-          <small>1.284 de 2.000 contatos</small>
+          <strong>API conectada</strong>
+          <p>Leads, conversas e campanhas carregados do seu workspace.</p>
         </div>
         <button className="help-link" type="button" onClick={() => window.alert('Central de ajuda GS Smart Leads')}>?</button>
         <span className="help-text">Central de ajuda</span>

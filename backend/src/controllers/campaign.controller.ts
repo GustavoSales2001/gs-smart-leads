@@ -5,7 +5,7 @@ import {
   listCampaignsQuerySchema,
   updateCampaignSchema,
 } from '../schemas/campaign.schema.js'
-import { createCampaign, listCampaigns, updateCampaign } from '../services/campaign.service.js'
+import { createCampaign, deleteCampaign, listCampaigns, updateCampaign } from '../services/campaign.service.js'
 import { getAuthenticatedUser } from '../services/request-user.service.js'
 
 export const list: RequestHandler = async (req, res) => {
@@ -32,4 +32,11 @@ export const update: RequestHandler<{ id: string }> = async (req, res) => {
   const { id } = campaignIdParamsSchema.parse(req.params)
   const campaign = await updateCampaign(id, input, ownerId)
   res.status(200).json({ item: campaign })
+}
+
+export const remove: RequestHandler<{ id: string }> = async (req, res) => {
+  const { id: ownerId } = getAuthenticatedUser(req)
+  const { id } = campaignIdParamsSchema.parse(req.params)
+  await deleteCampaign(id, ownerId)
+  res.status(204).send()
 }

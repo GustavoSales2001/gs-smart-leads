@@ -10,6 +10,8 @@ export type Message = {
 
 export type Contact = {
   id: string
+  leadId?: string | null
+  status?: string
   name: string
   company: string
   role: string

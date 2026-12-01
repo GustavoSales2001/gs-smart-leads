@@ -30,3 +30,22 @@ If you are developing a production application, we recommend enabling type-aware
 ```
 
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+# GS Smart Leads — Frontend
+
+React + Vite interface for the GS Smart Leads API.
+
+## Environment
+
+Copy `.env.example` to `.env.local` and set `VITE_API_URL` to the deployed API origin (without `/api`), for example `https://gs-smart-leads-production.up.railway.app`. Vite embeds this public URL at build time; do not put secrets in `VITE_*` variables.
+
+The interface authenticates with `/api/auth/login` and stores the short-lived bearer token in browser local storage. On first setup, use “Primeiro acesso?” once to register the administrator; the backend only permits the first registration. Leads, conversations, message history, campaigns, and notifications are fetched from the API. Outgoing messages are recorded as queued by the backend; a WhatsApp or email delivery provider is not configured by this application.
+
+## Run
+
+```sh
+npm install
+cp .env.example .env.local
+npm run dev
+```
+
+`npm run build` type-checks and builds the frontend.

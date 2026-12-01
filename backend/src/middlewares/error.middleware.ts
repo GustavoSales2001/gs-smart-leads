@@ -32,6 +32,9 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, _nex
   }
 
   if (error instanceof AppError) {
+    if (error.code !== 'INVALID_CREDENTIALS') {
+      logger.warn({ code: error.code, statusCode: error.statusCode, requestId: req.id }, 'Requisição rejeitada pela aplicação')
+    }
     res.status(error.statusCode).json({
       error: { code: error.code, message: error.message },
     })
@@ -39,6 +42,8 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, _nex
   }
 
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    // Log Prisma failures without error.message, which may contain query or bound values.
+    logger.error({ prismaCode: error.code, model: error.meta?.modelName, requestId: req.id }, 'Falha em operação do Prisma')
     if (error.code === 'P2002') {
       res.status(409).json({ error: { code: 'CONFLICT', message: 'Já existe um registro com esses dados.' } })
       return
@@ -51,8 +56,16 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, _nex
       res.status(409).json({ error: { code: 'RELATION_CONFLICT', message: 'O registro relacionado não foi encontrado.' } })
       return
     }
+    res.status(500).json({ error: { code: 'DATABASE_ERROR', message: 'Ocorreu um erro interno.' } })
+    return
   }
 
-  logger.error({ err: error, method: req.method, path: req.path }, 'Erro não tratado na API')
+  logger.error({
+    errorName: error instanceof Error ? error.name : 'UnknownError',
+    event: error instanceof Error && error.name.startsWith('Prisma') ? 'prisma_error' : 'api_error',
+    method: req.method,
+    route: req.route?.path ? `${req.baseUrl}${req.route.path}` : 'unmatched',
+    requestId: req.id,
+  }, 'Erro inesperado na API')
   res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Ocorreu um erro interno.' } })
 }

@@ -4,6 +4,7 @@ import { UserRole } from '../generated/prisma/client.js'
 import { env } from '../config/env.js'
 import { prisma } from '../config/database.js'
 import { AppError } from './app-error.js'
+import { logger } from '../config/logger.js'
 import type { LoginInput, RegisterInput } from '../schemas/auth.schema.js'
 
 const passwordRounds = 12
@@ -33,6 +34,7 @@ export async function registerAdmin(input: RegisterInput) {
     })
   })
 
+  logger.info({ userId: user.id, event: 'auth_register_success' }, 'Administrador inicial cadastrado')
   return { user, accessToken: createAccessToken(user) }
 }
 
@@ -41,9 +43,11 @@ export async function login(input: LoginInput) {
   const passwordMatches = user ? await bcrypt.compare(input.password, user.passwordHash) : false
 
   if (!user || !passwordMatches || user.role !== UserRole.ADMIN) {
+    logger.warn({ event: 'auth_login_failure' }, 'Falha de autenticação')
     throw new AppError('E-mail ou senha inválidos.', 401, 'INVALID_CREDENTIALS')
   }
 
+  logger.info({ userId: user.id, event: 'auth_login_success' }, 'Autenticação concluída')
   const safeUser = { id: user.id, name: user.name, email: user.email, role: user.role }
   return { user: safeUser, accessToken: createAccessToken(user) }
 }

@@ -17,10 +17,6 @@ export const prisma = new PrismaClient({
     : [{ emit: 'event', level: 'error' }],
 })
 
-prisma.$on('error', (event) => {
-  logger.error({ target: event.target, message: event.message }, 'Erro do Prisma')
-})
-
 prisma.$on('warn', (event) => {
-  logger.warn({ target: event.target, message: event.message }, 'Aviso do Prisma')
+  logger.warn({ target: event.target, event: 'prisma_warning' }, 'Aviso emitido pelo Prisma')
 })

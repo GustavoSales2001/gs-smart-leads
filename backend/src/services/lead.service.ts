@@ -2,6 +2,7 @@ import { LeadStatus, NotificationType, Prisma } from '../generated/prisma/client
 import { prisma } from '../config/database.js'
 import type { CreateLeadInput, UpdateLeadInput } from '../schemas/lead.schema.js'
 import { AppError } from './app-error.js'
+import { logger } from '../config/logger.js'
 
 async function notifyInterestedAdmins(
   transaction: Prisma.TransactionClient,
@@ -15,7 +16,7 @@ async function notifyInterestedAdmins(
   if (!admins.length) return
 
   const companyLabel = lead.company ? ` · ${lead.company}` : ''
-  await transaction.notification.createMany({
+  const result = await transaction.notification.createMany({
     data: admins.map((admin) => ({
       userId: admin.id,
       type: NotificationType.INTERESTED_LEAD,
@@ -24,6 +25,7 @@ async function notifyInterestedAdmins(
       data: { leadId: lead.id },
     })),
   })
+  logger.info({ operation: 'notification.create', leadId: lead.id, count: result.count }, 'Notificações de lead criadas')
 }
 
 export async function listLeads(options: { page: number; limit: number; status?: LeadStatus; search?: string }) {
@@ -45,6 +47,7 @@ export async function listLeads(options: { page: number; limit: number; status?:
     prisma.lead.count({ where }),
   ])
 
+  logger.info({ operation: 'lead.list', count: items.length, total, page: options.page }, 'Leads consultados')
   return {
     items,
     pagination: { page: options.page, limit: options.limit, total, totalPages: Math.ceil(total / options.limit) },
@@ -79,6 +82,7 @@ export async function createLead(input: CreateLeadInput, actorId: string) {
     })
 
     if (lead.status === LeadStatus.INTERESTED) await notifyInterestedAdmins(transaction, lead)
+    logger.info({ operation: 'lead.create', leadId: lead.id, status: lead.status }, 'Lead criado')
     return lead
   })
 }
@@ -122,6 +126,7 @@ export async function updateLead(id: string, input: UpdateLeadInput, actorId: st
     if (statusChanged && updated.status === LeadStatus.INTERESTED) {
       await notifyInterestedAdmins(transaction, updated)
     }
+    logger.info({ operation: 'lead.update', leadId: id, changedFields: Object.keys(input).length }, 'Lead atualizado')
     return updated
   })
 }
@@ -129,13 +134,17 @@ export async function updateLead(id: string, input: UpdateLeadInput, actorId: st
 export async function getLeadHistory(id: string) {
   const leadExists = await prisma.lead.findUnique({ where: { id }, select: { id: true } })
   if (!leadExists) throw new AppError('Lead não encontrado.', 404, 'LEAD_NOT_FOUND')
-  return prisma.leadHistory.findMany({
+  const history = await prisma.leadHistory.findMany({
     where: { leadId: id },
     orderBy: { createdAt: 'desc' },
     include: { actor: { select: { id: true, name: true, email: true } } },
   })
+  logger.info({ operation: 'lead.history', leadId: id, count: history.length }, 'Histórico de lead consultado')
+  return history
 }
 
 export async function deleteLead(id: string) {
-  return prisma.lead.delete({ where: { id } })
+  const deleted = await prisma.lead.delete({ where: { id }, select: { id: true } })
+  logger.info({ operation: 'lead.delete', leadId: deleted.id }, 'Lead excluído')
+  return deleted
 }

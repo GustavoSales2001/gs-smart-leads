@@ -8,6 +8,7 @@ import type {
   UpdateConversationInput,
 } from '../schemas/conversation.schema.js'
 import { AppError } from './app-error.js'
+import { logger } from '../config/logger.js'
 
 export async function listConversations(options: { page: number; limit: number; status?: ConversationStatus }) {
   const where: Prisma.ConversationWhereInput = options.status ? { status: options.status } : {}
@@ -26,6 +27,7 @@ export async function listConversations(options: { page: number; limit: number; 
     prisma.conversation.count({ where }),
   ])
 
+  logger.info({ operation: 'conversation.list', count: items.length, total, page: options.page }, 'Conversas consultadas')
   return {
     items,
     pagination: { page: options.page, limit: options.limit, total, totalPages: Math.ceil(total / options.limit) },
@@ -33,7 +35,7 @@ export async function listConversations(options: { page: number; limit: number; 
 }
 
 export async function createConversation(input: CreateConversationInput, assigneeId: string) {
-  return prisma.conversation.create({
+  const conversation = await prisma.conversation.create({
     data: {
       assigneeId,
       channel: input.channel,
@@ -43,10 +45,14 @@ export async function createConversation(input: CreateConversationInput, assigne
     },
     include: { lead: { select: { id: true, name: true, company: true } } },
   })
+  logger.info({ operation: 'conversation.create', conversationId: conversation.id, leadId: conversation.leadId }, 'Conversa criada')
+  return conversation
 }
 
 export async function updateConversation(id: string, input: UpdateConversationInput) {
-  return prisma.conversation.update({ where: { id }, data: input })
+  const conversation = await prisma.conversation.update({ where: { id }, data: input })
+  logger.info({ operation: 'conversation.update', conversationId: id, status: conversation.status }, 'Conversa atualizada')
+  return conversation
 }
 
 export async function listMessages(id: string, options: { page: number; limit: number }) {
@@ -59,6 +65,7 @@ export async function listMessages(id: string, options: { page: number; limit: n
     prisma.message.count({ where: { conversationId: id } }),
   ])
 
+  logger.info({ operation: 'message.list', conversationId: id, count: items.length, total, page: options.page }, 'Mensagens consultadas')
   return {
     items,
     pagination: { page: options.page, limit: options.limit, total, totalPages: Math.ceil(total / options.limit) },
@@ -89,6 +96,13 @@ export async function createMessage(id: string, input: CreateMessageInput, autho
         ...(isInbound ? { status: ConversationStatus.OPEN } : {}),
       },
     })
+    logger.info({ operation: 'message.create', conversationId: id, messageId: message.id, direction: message.direction, status: message.status }, 'Mensagem registrada')
     return message
   })
+}
+
+export async function deleteConversation(id: string) {
+  const deleted = await prisma.conversation.delete({ where: { id }, select: { id: true } })
+  logger.info({ operation: 'conversation.delete', conversationId: id }, 'Conversa excluída')
+  return deleted
 }

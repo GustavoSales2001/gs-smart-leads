@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import {
-  addMessage, create, list, messages, update,
+  addMessage, create, list, messages, remove, update,
 } from '../controllers/conversation.controller.js'
 import { authenticate } from '../middlewares/auth.middleware.js'
 import { validateBody, validateParams } from '../middlewares/validate.middleware.js'

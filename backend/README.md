@@ -33,7 +33,15 @@ npm run build
 npm start
 ```
 
-Configure o diretório raiz do serviço Railway como `/backend`. O deploy usa `railway.json`: `npm run build`, aplica migrations com `npm run db:deploy` antes de iniciar e monitora `GET /api/health`. Configure no Railway `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN` e, opcionalmente, `LOG_LEVEL` e `NODE_ENV`. O Railway fornece `PORT`.
+Configure o diretório raiz do serviço Railway como `/backend`. O deploy usa `railway.json`: `npm run build`, aplica migrations com `npm run db:deploy` antes de iniciar e monitora `GET /api/health`. Configure no Railway `DATABASE_URL` (referência ao PostgreSQL do projeto), `JWT_SECRET` (32+ caracteres aleatórios) e `CORS_ORIGIN` com a origem exata do frontend publicado; se houver mais de uma origem, separe-as por vírgula. Não inclua `/api` na origem. Configure `NODE_ENV=production` e, opcionalmente, `LOG_LEVEL=info` (ou `warn` para reduzir volume). O Railway fornece `PORT`; o Pino emite JSON em stdout em todos os ambientes.
+
+## Observabilidade e logs no Railway
+
+Os logs são escritos como JSON em stdout pelo Pino. `pino-http` registra método, rota (sem query string ou URL desconhecida), status HTTP, ID de requisição e tempo de resposta. Os serviços registram operações de leads, conversas, mensagens, campanhas e notificações usando IDs, status e contagens, sem conteúdo de mensagens. Login registra sucesso pelo ID do usuário e falha sem e-mail, senha ou token.
+
+A inicialização só abre a porta depois de `prisma.$connect()`; os logs indicam início da conexão, sucesso ou falha. `GET /api/health` verifica `SELECT 1` e responde somente com estado geral do banco. Eventos do Prisma e erros HTTP registram códigos e metadados seguros, sem mensagens de erro SQL. SIGTERM/SIGINT fecham o servidor e desconectam o Prisma.
+
+Para consultar: Railway → serviço backend → **Deployments** → deployment ativo → **View logs**. Filtre por `Conexão PostgreSQL estabelecida`, `GS Smart Leads API iniciada`, `request completed`, ou pelos campos JSON `operation` e `event`. Erros aparecem com nível `error` ou `fatal`; use `LOG_LEVEL=debug` temporariamente para aumentar detalhes sem ativar payloads.
 
 ## Cadastro inicial e autenticação
 
@@ -63,12 +71,14 @@ Todas as rotas abaixo, exceto health e autenticação, exigem JWT:
 | GET | `/api/leads/:id/history` | Histórico de alterações do lead |
 | GET, POST | `/api/conversations` | Listar e cadastrar conversas |
 | PATCH | `/api/conversations/:id` | Atualizar status da conversa |
+| DELETE | `/api/conversations/:id` | Excluir conversa e mensagens associadas |
 | GET, POST | `/api/conversations/:id/messages` | Consultar histórico e registrar mensagem |
 | GET | `/api/notifications` | Listar notificações (`unreadOnly=true` opcional) |
 | PATCH | `/api/notifications/:id/read` | Marcar notificação como lida |
 | PATCH | `/api/notifications/read-all` | Marcar todas como lidas |
 | GET, POST | `/api/campaigns` | Listar e criar campanhas |
 | PATCH | `/api/campaigns/:id` | Editar campanha ou agendamento |
+| DELETE | `/api/campaigns/:id` | Excluir campanha do administrador autenticado |
 
 Listagens aceitam `page` e `limit` (máximo 100); leads também aceitam `status` e `search`. A API valida bodies com Zod e responde erros no formato `{ "error": { "code": "...", "message": "..." } }`.
 
