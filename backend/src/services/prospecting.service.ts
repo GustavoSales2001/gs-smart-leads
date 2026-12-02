@@ -42,8 +42,10 @@ const segmentTags: Record<ProspectingSearchInput['segment'], Array<[string, stri
 
 const overpassCache = new Map<string, { at: number; items: PlaceData[] }>()
 const geocodeCache = new Map<string, { at: number; geo: Geo }>()
+const geocodeInFlight = new Map<string, Promise<Geo>>()
 const inFlight = new Map<string, Promise<PlaceData[]>>()
 let nominatimNextAt = 0
+let nominatimQueue: Promise<void> = Promise.resolve()
 let overpassQueue: Promise<unknown> = Promise.resolve()
 
 export function isValidCnpj(value: string): boolean {
@@ -66,40 +68,143 @@ export function validateCnpj(value: string): string {
 function record(value: unknown): Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
 function asText(value: unknown): string | null { return typeof value === 'string' && value.trim() ? value.trim() : null }
 
-async function geocode(city: string, state: string): Promise<Geo> {
-  const cacheKey = `${city.trim().toLowerCase()}|${state.trim().toLowerCase()}`
-  const cached = geocodeCache.get(cacheKey)
-  if (cached && Date.now() - cached.at < 24 * 60 * 60_000) return cached.geo
+type GeocodeOptions = { requestId?: string; request?: typeof fetch }
+type GeocodeAttempt = { geo?: Geo; empty?: boolean; rateLimited?: boolean; failed?: boolean }
 
+async function waitForNominatimSlot(): Promise<void> {
+  const previous = nominatimQueue
+  let release!: () => void
+  nominatimQueue = new Promise<void>((resolve) => { release = resolve })
+  await previous
   const wait = Math.max(0, nominatimNextAt - Date.now())
   if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
   nominatimNextAt = Date.now() + 1_100
-  const url = new URL(env.NOMINATIM_API_URL)
-  url.search = new URLSearchParams({ q: `${city}, ${state}, Brasil`, format: 'jsonv2', limit: '1', countrycodes: 'br', addressdetails: '1' }).toString()
-  let response: Response
-  try {
-    response = await fetch(url, { headers: { 'User-Agent': env.PROSPECTING_USER_AGENT, 'Referer': 'https://gs-smart-leads-production.up.railway.app' }, signal: AbortSignal.timeout(10_000) })
-  } catch {
-    throw new AppError('O serviço de localização está indisponível no momento. Tente novamente.', 503, 'GEOCODING_UNAVAILABLE')
+  release()
+}
+
+function geocodeResult(first: Record<string, unknown>, city: string, state: string, provider: 'nominatim' | 'photon'): Geo | null {
+  let lat: number
+  let lon: number
+  let box: number[]
+  let address: Record<string, unknown>
+  if (provider === 'nominatim') {
+    box = Array.isArray(first.boundingbox) ? first.boundingbox.map(Number) : []
+    lat = Number(first.lat); lon = Number(first.lon); address = record(first.address)
+  } else {
+    const geometry = record(first.geometry)
+    const coordinates = Array.isArray(geometry.coordinates) ? geometry.coordinates.map(Number) : []
+    lon = Number(coordinates[0]); lat = Number(coordinates[1])
+    const properties = record(first.properties)
+    const extent = Array.isArray(properties.extent) ? properties.extent.map(Number) : []
+    box = extent.length === 4 ? [Number(extent[1]), Number(extent[3]), Number(extent[0]), Number(extent[2])] : []
+    address = properties
+    const country = asText(properties.country)
+    if (country && !/^(br|brasil|brazil)$/i.test(country)) return null
   }
-  if (!response.ok) throw new AppError(response.status === 429 ? 'O serviço de localização limitou as consultas. Aguarde e tente novamente.' : 'Não foi possível localizar essa cidade e estado.', 503, 'GEOCODING_UNAVAILABLE')
-  const results: unknown = await response.json().catch(() => null)
-  const first = Array.isArray(results) ? record(results[0]) : {}
-  const box = Array.isArray(first.boundingbox) ? first.boundingbox.map(Number) : []
-  const lat = Number(first.lat)
-  const lon = Number(first.lon)
-  if (box.length !== 4 || box.some((item) => !Number.isFinite(item)) || !Number.isFinite(lat) || !Number.isFinite(lon)) {
-    throw new AppError('Cidade e estado não encontrados. Confira os dados informados.', 404, 'LOCATION_NOT_FOUND')
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) return null
+  if (box.length !== 4 || box.some((item) => !Number.isFinite(item)) || Number(box[0]) > Number(box[1]) || Number(box[2]) > Number(box[3])) {
+    // Photon sometimes returns a city point without an administrative extent; use a small search window around it.
+    box = [Math.max(-90, lat - 0.05), Math.min(90, lat + 0.05), Math.max(-180, lon - 0.05), Math.min(180, lon + 0.05)]
   }
-  const address = record(first.address)
-  const geo: Geo = {
+  return {
     south: Number(box[0]), north: Number(box[1]), west: Number(box[2]), east: Number(box[3]),
-    city: asText(address.city) || asText(address.town) || asText(address.municipality) || city,
+    city: asText(address.city) || asText(address.name) || asText(address.town) || asText(address.municipality) || city,
     state: asText(address.state) || state,
   }
-  if (geocodeCache.size > 500) geocodeCache.delete(geocodeCache.keys().next().value as string)
-  geocodeCache.set(cacheKey, { at: Date.now(), geo })
+}
+
+async function geocodeUncached(city: string, state: string, options: GeocodeOptions): Promise<Geo> {
+  const request = options.request ?? fetch
+  const requestId = options.requestId
+  const query = `${city}, ${state}, Brasil`
+  const requestNominatim = async (): Promise<GeocodeAttempt> => {
+    await waitForNominatimSlot()
+    const url = new URL(env.NOMINATIM_API_URL)
+    url.search = new URLSearchParams({ q: query, format: 'jsonv2', limit: '1', countrycodes: 'br', addressdetails: '1' }).toString()
+    const startedAt = Date.now()
+    let response: Response
+    try {
+      response = await request(url, { headers: { 'User-Agent': env.PROSPECTING_USER_AGENT, 'Referer': 'https://gs-smart-leads-production.up.railway.app' }, signal: AbortSignal.timeout(10_000) })
+    } catch (error) {
+      logger.warn({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'nominatim', durationMs: Date.now() - startedAt, requestId, ...describeExternalError(error) }, 'Falha de rede no geocodificador Nominatim')
+      return { failed: true }
+    }
+    if (response.status === 429) {
+      logger.warn({ event: 'geocoding_rate_limited', stage: 'geocoding', service: 'nominatim', httpStatus: 429, durationMs: Date.now() - startedAt, requestId }, 'Nominatim limitou as consultas de geocodificação')
+      return { rateLimited: true }
+    }
+    if (!response.ok) {
+      logger.warn({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'nominatim', httpStatus: response.status, durationMs: Date.now() - startedAt, requestId }, 'Nominatim respondeu com erro')
+      return { failed: response.status >= 500 }
+    }
+    let results: unknown
+    try { results = await response.json() } catch (error) {
+      logger.warn({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'nominatim', httpStatus: response.status, durationMs: Date.now() - startedAt, requestId, ...describeExternalError(error) }, 'Nominatim retornou JSON inválido')
+      return { failed: true }
+    }
+    if (Array.isArray(results) && results.length === 0) return { empty: true }
+    const geo = geocodeResult(record(Array.isArray(results) ? results[0] : null), city, state, 'nominatim')
+    if (!geo) {
+      logger.warn({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'nominatim', httpStatus: response.status, durationMs: Date.now() - startedAt, requestId, errorName: 'InvalidGeocodingResult', errorMessage: 'Resposta sem coordenadas/limites válidos' }, 'Nominatim retornou resultado inválido')
+      return { failed: true }
+    }
+    logger.info({ event: 'geocoding_succeeded', stage: 'geocoding', service: 'nominatim', httpStatus: response.status, durationMs: Date.now() - startedAt, requestId }, 'Geocodificação concluída')
+    return { geo }
+  }
+
+  const nominatim = await requestNominatim()
+  if (nominatim.geo) return nominatim.geo
+  if (nominatim.empty) throw new AppError('Cidade e estado não encontrados. Confira os dados informados.', 404, 'LOCATION_NOT_FOUND')
+  if (nominatim.rateLimited) throw new AppError('O serviço de localização limitou as consultas. Aguarde e tente novamente.', 503, 'GEOCODING_RATE_LIMITED')
+
+  const photonStartedAt = Date.now()
+  let photonResponse: Response
+  try {
+    const url = new URL(env.PHOTON_API_URL)
+    url.search = new URLSearchParams({ q: query, limit: '1', lang: 'en' }).toString()
+    photonResponse = await request(url, { headers: { 'User-Agent': env.PROSPECTING_USER_AGENT, Accept: 'application/geo+json, application/json' }, signal: AbortSignal.timeout(8_000) })
+  } catch (error) {
+    logger.error({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'photon', durationMs: Date.now() - photonStartedAt, requestId, ...describeExternalError(error) }, 'Falha de rede no geocodificador Photon')
+    throw new AppError('Os serviços de localização estão temporariamente indisponíveis. Tente novamente.', 503, 'GEOCODING_UNAVAILABLE')
+  }
+  if (photonResponse.status === 429) {
+    logger.warn({ event: 'geocoding_rate_limited', stage: 'geocoding', service: 'photon', httpStatus: 429, durationMs: Date.now() - photonStartedAt, requestId }, 'Photon limitou as consultas de geocodificação')
+    throw new AppError('O serviço de localização limitou as consultas. Aguarde e tente novamente.', 503, 'GEOCODING_RATE_LIMITED')
+  }
+  if (!photonResponse.ok) {
+    logger.error({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'photon', httpStatus: photonResponse.status, durationMs: Date.now() - photonStartedAt, requestId }, 'Photon respondeu com erro')
+    throw new AppError('Os serviços de localização estão temporariamente indisponíveis. Tente novamente.', 503, 'GEOCODING_UNAVAILABLE')
+  }
+  let photonPayload: unknown
+  try { photonPayload = await photonResponse.json() } catch (error) {
+    logger.error({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'photon', httpStatus: photonResponse.status, durationMs: Date.now() - photonStartedAt, requestId, ...describeExternalError(error) }, 'Photon retornou JSON inválido')
+    throw new AppError('Os serviços de localização estão temporariamente indisponíveis. Tente novamente.', 503, 'GEOCODING_UNAVAILABLE')
+  }
+  const features = record(photonPayload).features
+  if (Array.isArray(features) && features.length === 0) throw new AppError('Cidade e estado não encontrados. Confira os dados informados.', 404, 'LOCATION_NOT_FOUND')
+  const feature = record(Array.isArray(features) ? features[0] : null)
+  const geo = geocodeResult(feature, city, state, 'photon')
+  if (!geo) {
+    logger.error({ event: 'geocoding_attempt_failed', stage: 'geocoding', service: 'photon', httpStatus: photonResponse.status, durationMs: Date.now() - photonStartedAt, requestId, errorName: 'InvalidGeocodingResult', errorMessage: 'Resposta sem coordenadas válidas' }, 'Photon retornou resultado inválido')
+    throw new AppError('Os serviços de localização retornaram uma resposta inválida. Tente novamente.', 503, 'GEOCODING_INVALID_RESPONSE')
+  }
+  logger.info({ event: 'geocoding_succeeded', stage: 'geocoding', service: 'photon', httpStatus: photonResponse.status, durationMs: Date.now() - photonStartedAt, requestId }, 'Geocodificação concluída pelo fallback')
   return geo
+}
+
+export async function geocodeLocation(city: string, state: string, options: GeocodeOptions = {}): Promise<Geo> {
+  const cacheKey = `${city.trim().toLowerCase()}|${state.trim().toLowerCase()}`
+  const cached = geocodeCache.get(cacheKey)
+  if (cached && Date.now() - cached.at < 24 * 60 * 60_000) return cached.geo
+  const existing = geocodeInFlight.get(cacheKey)
+  if (existing) return existing
+  const task = geocodeUncached(city, state, options).then((geo) => {
+    if (geocodeCache.size > 500) geocodeCache.delete(geocodeCache.keys().next().value as string)
+    geocodeCache.set(cacheKey, { at: Date.now(), geo })
+    return geo
+  })
+  geocodeInFlight.set(cacheKey, task)
+  try { return await task } finally { geocodeInFlight.delete(cacheKey) }
 }
 
 function tagValue(tags: Record<string, unknown>, ...keys: string[]): string | null {
@@ -157,15 +262,66 @@ export function deduplicatePlaces(items: PlaceData[]): PlaceData[] {
   }).slice(0, PROSPECTING_LIMITS.results)
 }
 
+function sanitizeExternalMessage(message: string): string {
+  return message
+    .replace(/https?:\/\/[^\s'"`)]+/gi, '[UPSTREAM_URL]')
+    .replace(/postgres(?:ql)?:\/\/[^\s'"`]+/gi, '[DATABASE_URL]')
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL]')
+    .replace(/\b(?:\+?\d[\d\s().-]{7,}\d)\b/g, '[PHONE]')
+    .replace(/\b(password|senha|token|authorization|api[_-]?key)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1=[REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[TOKEN]')
+    .slice(0, 240)
+}
+
+export function describeExternalError(error: unknown) {
+  const outer = error instanceof Error ? error : new Error('Unknown upstream error')
+  const cause = record(outer.cause)
+  const causeName = cause instanceof Error ? cause.name : asText(cause.name)
+  const causeMessage = cause instanceof Error ? cause.message : asText(cause.message)
+  return {
+    errorName: outer.name.slice(0, 80),
+    errorMessage: sanitizeExternalMessage(outer.message),
+    ...(causeName ? { causeName: causeName.slice(0, 80) } : {}),
+    ...(typeof cause.code === 'string' ? { causeCode: cause.code.slice(0, 80) } : {}),
+    ...(causeMessage ? { causeMessage: sanitizeExternalMessage(causeMessage) } : {}),
+  }
+}
+
 export async function fetchOverpassWithFallback(query: string, request: typeof fetch = fetch): Promise<Response | null> {
-  const requestEndpoint = (url: string) => request(url, {
-    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': env.PROSPECTING_USER_AGENT },
-    body: new URLSearchParams({ data: query }), signal: AbortSignal.timeout(30_000),
-  }).catch(() => null)
-  const primary = await requestEndpoint(env.OVERPASS_API_URL)
-  if (!primary || ![502, 503, 504].includes(primary.status)) return primary
-  logger.warn({ event: 'overpass_failover', status: primary.status }, 'Endpoint Overpass primário indisponível; tentando o regional')
-  return requestEndpoint(env.OVERPASS_FALLBACK_API_URL)
+  type Attempt = { response: Response | null; error?: unknown }
+  const requestEndpoint = async (url: string, timeoutMs: number): Promise<Attempt> => {
+    try {
+      const response = await request(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': env.PROSPECTING_USER_AGENT },
+        body: new URLSearchParams({ data: query }), signal: AbortSignal.timeout(timeoutMs),
+      })
+      return { response }
+    } catch (error) {
+      return { response: null, error }
+    }
+  }
+
+  const primary = await requestEndpoint(env.OVERPASS_API_URL, 30_000)
+  const shouldFailOver = primary.error !== undefined || Boolean(primary.response && primary.response.status >= 500 && primary.response.status !== 429)
+  if (!shouldFailOver) return primary.response
+
+  logger.warn({
+    event: 'overpass_failover',
+    ...(primary.response ? { primaryStatus: primary.response.status } : {}),
+    ...(primary.error !== undefined ? { primaryError: describeExternalError(primary.error) } : {}),
+  }, 'Endpoint Overpass primário falhou; tentando o regional')
+
+  const fallback = await requestEndpoint(env.OVERPASS_FALLBACK_API_URL, 15_000)
+  if (fallback.error !== undefined || (fallback.response && !fallback.response.ok)) {
+    logger.error({
+      event: 'overpass_sources_failed',
+      ...(primary.response ? { primaryStatus: primary.response.status } : {}),
+      ...(primary.error !== undefined ? { primaryError: describeExternalError(primary.error) } : {}),
+      ...(fallback.response ? { fallbackStatus: fallback.response.status } : {}),
+      ...(fallback.error !== undefined ? { fallbackError: describeExternalError(fallback.error) } : {}),
+    }, 'Endpoints Overpass primário e regional falharam')
+  }
+  return fallback.response
 }
 
 async function overpassSearch(input: ProspectingSearchInput, geo: Geo): Promise<PlaceData[]> {
@@ -197,7 +353,17 @@ async function overpassSearch(input: ProspectingSearchInput, geo: Geo): Promise<
   try { return await task } finally { inFlight.delete(cacheKey) }
 }
 
-export async function searchProspects(input: ProspectingSearchInput, userId: string) {
+export async function locateAndSearch(
+  input: ProspectingSearchInput,
+  requestId: string | undefined,
+  geocoder: typeof geocodeLocation = geocodeLocation,
+  search: typeof overpassSearch = overpassSearch,
+): Promise<PlaceData[]> {
+  const geo = await geocoder(input.city, input.state, requestId ? { requestId } : {})
+  return search(input, geo)
+}
+
+export async function searchProspects(input: ProspectingSearchInput, userId: string, requestId?: string) {
   const staleBefore = new Date(Date.now() - 3 * 60_000)
   const stale = await prisma.prospectingSearch.updateMany({ where: { runningUserId: userId, createdAt: { lt: staleBefore } }, data: { runningUserId: null, status: ProspectingSearchStatus.FAILED, completedAt: new Date() } })
   if (stale.count) logger.warn({ operation: 'prospecting.recover_stale', userId, count: stale.count }, 'Pesquisa interrompida anterior liberada')
@@ -209,8 +375,7 @@ export async function searchProspects(input: ProspectingSearchInput, userId: str
     throw error
   }
   try {
-    const geo = await geocode(input.city, input.state)
-    const places = await overpassSearch(input, geo)
+    const places = await locateAndSearch(input, requestId)
     await prisma.$transaction(async (tx) => {
       const result = []
       for (const [position, place] of places.entries()) {
