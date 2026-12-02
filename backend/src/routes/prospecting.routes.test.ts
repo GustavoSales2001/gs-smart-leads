@@ -33,6 +33,8 @@ test('rotas de prospecção estão montadas, protegidas e validam antes do contr
   const unauthedUsage = await fetch(`${productionApi.url}/api/prospecting/usage`)
   assert.equal(unauthedUsage.status, 401, 'GET usage deve existir e exigir autenticação')
   assert.equal((await fetch(`${productionApi.url}/api/leads`)).status, 401, 'rotas de leads continuam montadas e protegidas')
+  const unauthedConversationDelete = await fetch(`${productionApi.url}/api/conversations/00000000-0000-4000-8000-000000000004`, { method: 'DELETE' })
+  assert.equal(unauthedConversationDelete.status, 401, 'DELETE de conversas deve existir e exigir autenticação')
   const invalidLogin = await fetch(`${productionApi.url}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
   assert.equal(invalidLogin.status, 400, 'rota de autenticação e validação existentes continuam ativas')
 

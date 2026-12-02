@@ -29,7 +29,7 @@ type PlaceData = {
 }
 
 const segmentTags: Record<ProspectingSearchInput['segment'], Array<[string, string]>> = {
-  restaurants: [['amenity', 'restaurant|fast_food|cafe|bar|pub']],
+  restaurants: [['amenity', 'restaurant|fast_food|cafe|food_court|bar|pub']],
   beauty: [['shop', 'hairdresser|beauty']],
   health: [['amenity', 'clinic|doctors|dentist|pharmacy'], ['healthcare', '.+']],
   mechanics: [['shop', 'car_repair|car_parts|tyres']],
@@ -216,7 +216,8 @@ function parsePlace(item: Record<string, unknown>, geo: Geo): PlaceData | null {
   const tags = record(item.tags)
   const name = tagValue(tags, 'name', 'brand')
   const type = asText(item.type)
-  const id = asText(item.id)
+  const rawId = item.id
+  const id = typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId > 0 ? String(rawId) : asText(rawId)
   if (!name || !type || !id) return null
   const center = record(item.center)
   const lat = Number(item.lat ?? center.lat)
@@ -249,17 +250,80 @@ function parsePlace(item: Record<string, unknown>, geo: Geo): PlaceData | null {
 }
 
 function normalizeKey(value: string | null): string { return (value || '').toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\W/g, '') }
-export function deduplicatePlaces(items: PlaceData[]): PlaceData[] {
+type DeduplicationResult = { items: PlaceData[]; duplicateOsmIds: number; duplicateIdentities: number; overLimit: number }
+function deduplicatePlacesWithStats(items: PlaceData[]): DeduplicationResult {
   const osmIds = new Set<string>()
   const identities = new Set<string>()
-  return items.filter((item) => {
+  let duplicateOsmIds = 0
+  let duplicateIdentities = 0
+  const unique = items.filter((item) => {
+    if (osmIds.has(item.osmId)) { duplicateOsmIds += 1; return false }
+    osmIds.add(item.osmId)
     const identity = item.phone ? `phone:${normalizeKey(item.phone)}`
       : item.email ? `email:${normalizeKey(item.email)}`
         : item.address ? `name-address:${normalizeKey(item.name)}:${normalizeKey(item.address)}` : ''
-    if (osmIds.has(item.osmId) || (identity && identities.has(identity))) return false
-    osmIds.add(item.osmId); if (identity) identities.add(identity)
+    if (identity && identities.has(identity)) { duplicateIdentities += 1; return false }
+    if (identity) identities.add(identity)
     return true
-  }).slice(0, PROSPECTING_LIMITS.results)
+  })
+  return {
+    items: unique.slice(0, PROSPECTING_LIMITS.results), duplicateOsmIds, duplicateIdentities,
+    overLimit: Math.max(0, unique.length - PROSPECTING_LIMITS.results),
+  }
+}
+export function deduplicatePlaces(items: PlaceData[]): PlaceData[] {
+  return deduplicatePlacesWithStats(items).items
+}
+
+function matchesSegment(item: Record<string, unknown>, segment: ProspectingSearchInput['segment']): boolean {
+  const tags = record(item.tags)
+  return segmentTags[segment].some(([key, expression]) => {
+    const value = asText(tags[key])
+    if (!value) return false
+    try { return new RegExp(`^(?:${expression})$`, 'i').test(value) } catch { return false }
+  })
+}
+
+function normalizationDropReason(item: Record<string, unknown>): 'missing_name' | 'invalid_type' | 'invalid_osm_id' | 'missing_category' {
+  const tags = record(item.tags)
+  if (!tagValue(tags, 'name', 'brand')) return 'missing_name'
+  if (!asText(item.type)) return 'invalid_type'
+  const id = item.id
+  if (!(typeof id === 'number' && Number.isSafeInteger(id) && id > 0) && !asText(id)) return 'invalid_osm_id'
+  if (!['amenity', 'shop', 'office', 'healthcare', 'leisure'].some((key) => asText(tags[key]))) return 'missing_category'
+  return 'missing_name'
+}
+
+export function normalizeOverpassElements(elements: unknown[], input: Pick<ProspectingSearchInput, 'segment' | 'keyword'>, geo: Geo) {
+  const received = elements.length
+  const objects = elements.map(record)
+  const normalized: Array<{ source: Record<string, unknown>; place: PlaceData }> = []
+  const dropReasons = { missing_name: 0, invalid_type: 0, invalid_osm_id: 0, missing_category: 0 }
+  for (const item of objects) {
+    const place = parsePlace(item, geo)
+    if (place) normalized.push({ source: item, place })
+    else dropReasons[normalizationDropReason(item)] += 1
+  }
+  const classified = normalized.filter(({ source }) => matchesSegment(source, input.segment))
+  const keyword = (input.keyword || '').trim().toLocaleLowerCase('pt-BR')
+  const keywordMatched = classified.map(({ place }) => place).filter((place) => !keyword || `${place.name} ${place.category || ''}`.toLocaleLowerCase('pt-BR').includes(keyword))
+  const deduplicated = deduplicatePlacesWithStats(keywordMatched)
+  return {
+    items: deduplicated.items,
+    metrics: {
+      elementsReceived: received,
+      normalized: normalized.length,
+      classifiedForSegment: classified.length,
+      droppedNotInSegment: normalized.length - classified.length,
+      droppedDuringNormalization: received - normalized.length,
+      dropReasons,
+      droppedByKeyword: classified.length - keywordMatched.length,
+      removedDuplicateOsmId: deduplicated.duplicateOsmIds,
+      removedDuplicateIdentity: deduplicated.duplicateIdentities,
+      droppedByLimit: deduplicated.overLimit,
+      final: deduplicated.items.length,
+    },
+  }
 }
 
 function sanitizeExternalMessage(message: string): string {
@@ -287,7 +351,7 @@ export function describeExternalError(error: unknown) {
   }
 }
 
-export async function fetchOverpassWithFallback(query: string, request: typeof fetch = fetch): Promise<Response | null> {
+export async function fetchOverpassWithFallback(query: string, request: typeof fetch = fetch, requestId?: string): Promise<Response | null> {
   type Attempt = { response: Response | null; error?: unknown }
   const requestEndpoint = async (url: string, timeoutMs: number): Promise<Attempt> => {
     try {
@@ -301,20 +365,35 @@ export async function fetchOverpassWithFallback(query: string, request: typeof f
     }
   }
 
+  const startedAt = Date.now()
   const primary = await requestEndpoint(env.OVERPASS_API_URL, 30_000)
   const shouldFailOver = primary.error !== undefined || Boolean(primary.response && primary.response.status >= 500 && primary.response.status !== 429)
-  if (!shouldFailOver) return primary.response
+  if (!shouldFailOver) {
+    logger.info({ event: 'overpass_response_received', stage: 'overpass', provider: 'overpass_primary', httpStatus: primary.response?.status, durationMs: Date.now() - startedAt, requestId }, 'Resposta recebida do Overpass')
+    return primary.response
+  }
 
   logger.warn({
     event: 'overpass_failover',
+    stage: 'overpass',
+    provider: 'overpass_primary',
     ...(primary.response ? { primaryStatus: primary.response.status } : {}),
     ...(primary.error !== undefined ? { primaryError: describeExternalError(primary.error) } : {}),
+    durationMs: Date.now() - startedAt,
+    requestId,
   }, 'Endpoint Overpass primário falhou; tentando o regional')
 
   const fallback = await requestEndpoint(env.OVERPASS_FALLBACK_API_URL, 15_000)
+  logger.info({
+    event: 'overpass_response_received', stage: 'overpass', provider: 'overpass_fallback',
+    httpStatus: fallback.response?.status, durationMs: Date.now() - startedAt, requestId,
+    ...(fallback.error !== undefined ? { error: describeExternalError(fallback.error) } : {}),
+  }, fallback.response?.ok ? 'Resposta recebida do Overpass regional' : 'Overpass regional não retornou sucesso')
   if (fallback.error !== undefined || (fallback.response && !fallback.response.ok)) {
     logger.error({
       event: 'overpass_sources_failed',
+      stage: 'overpass',
+      requestId,
       ...(primary.response ? { primaryStatus: primary.response.status } : {}),
       ...(primary.error !== undefined ? { primaryError: describeExternalError(primary.error) } : {}),
       ...(fallback.response ? { fallbackStatus: fallback.response.status } : {}),
@@ -324,26 +403,45 @@ export async function fetchOverpassWithFallback(query: string, request: typeof f
   return fallback.response
 }
 
-async function overpassSearch(input: ProspectingSearchInput, geo: Geo): Promise<PlaceData[]> {
+export async function executeOverpassSearch(
+  input: ProspectingSearchInput,
+  geo: Geo,
+  options: { requestId?: string; request?: typeof fetch } = {},
+) {
+  const startedAt = Date.now()
+  const bbox = `(${geo.south},${geo.west},${geo.north},${geo.east})`
+  const keywordPattern = (input.keyword || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/"/g, '\\"')
+  const keywordFilter = keywordPattern ? `["name"~".*${keywordPattern}.*",i]` : ''
+  const clauses = segmentTags[input.segment].map(([key, value]) => `nwr["${key}"~"^(${value})$"]${keywordFilter}${bbox};`).join('\n')
+  const query = `[out:json][timeout:25][maxsize:67108864];(${clauses});out center 80;`
+  const response = await fetchOverpassWithFallback(query, options.request ?? fetch, options.requestId)
+  if (!response || !response.ok) throw overpassFailure(response?.status)
+  const payload: unknown = await response.json().catch(() => null)
+  const elements = record(payload).elements
+  if (!Array.isArray(elements)) {
+    logger.error({ event: 'prospecting_invalid_overpass_payload', stage: 'overpass', provider: 'overpass', httpStatus: response.status, durationMs: Date.now() - startedAt, requestId: options.requestId, elementsReceived: 0 }, 'Resposta Overpass sem uma lista de elementos')
+    throw new AppError('A fonte de estabelecimentos retornou uma resposta inválida.', 503, 'OVERPASS_INVALID_RESPONSE')
+  }
+  const processed = normalizeOverpassElements(elements, input, geo)
+  logger.info({
+    event: 'prospecting_results_processed', stage: 'overpass', provider: 'overpass', httpStatus: response.status,
+    durationMs: Date.now() - startedAt, requestId: options.requestId, ...processed.metrics,
+  }, 'Elementos Overpass normalizados e filtrados')
+  return processed
+}
+
+async function overpassSearch(input: ProspectingSearchInput, geo: Geo, requestId?: string): Promise<PlaceData[]> {
   const cacheKey = `${input.city.toLowerCase()}|${input.state.toLowerCase()}|${input.segment}|${(input.keyword || '').toLowerCase()}`
   const cached = overpassCache.get(cacheKey)
-  if (cached && Date.now() - cached.at < 15 * 60_000) return cached.items
+  if (cached && Date.now() - cached.at < 15 * 60_000) {
+    logger.info({ event: 'prospecting_results_processed', stage: 'overpass', provider: 'cache', httpStatus: null, durationMs: 0, requestId, elementsReceived: 0, normalized: cached.items.length, classifiedForSegment: cached.items.length, droppedNotInSegment: 0, droppedDuringNormalization: 0, droppedByKeyword: 0, removedDuplicateOsmId: 0, removedDuplicateIdentity: 0, droppedByLimit: 0, final: cached.items.length, cached: true }, 'Resultados de prospecção recuperados do cache')
+    return cached.items
+  }
   const existing = inFlight.get(cacheKey)
   if (existing) return existing
   const task = overpassQueue.then(async () => {
-    const bbox = `(${geo.south},${geo.west},${geo.north},${geo.east})`
-    const keywordPattern = (input.keyword || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/"/g, '\\"')
-    const keywordFilter = keywordPattern ? `["name"~".*${keywordPattern}.*",i]` : ''
-    const clauses = segmentTags[input.segment].map(([key, value]) => `nwr["${key}"~"^(${value})$"]${keywordFilter}${bbox};`).join('\n')
-    const query = `[out:json][timeout:25][maxsize:67108864];(${clauses});out center 80;`
-    const response = await fetchOverpassWithFallback(query)
-    if (!response || !response.ok) throw overpassFailure(response?.status)
-    const payload: unknown = await response.json().catch(() => null)
-    const elements = record(payload).elements
-    if (!Array.isArray(elements)) throw new AppError('A fonte de estabelecimentos retornou uma resposta inválida.', 503, 'OVERPASS_INVALID_RESPONSE')
-    const keyword = (input.keyword || '').trim().toLocaleLowerCase('pt-BR')
-    const places = deduplicatePlaces(elements.map((element) => parsePlace(record(element), geo)).filter((place): place is PlaceData => Boolean(place))
-      .filter((place) => !keyword || `${place.name} ${place.category || ''}`.toLocaleLowerCase('pt-BR').includes(keyword)))
+    const processed = await executeOverpassSearch(input, geo, requestId ? { requestId } : {})
+    const places = processed.items
     if (overpassCache.size > 500) overpassCache.delete(overpassCache.keys().next().value as string)
     overpassCache.set(cacheKey, { at: Date.now(), items: places })
     return places
@@ -360,7 +458,7 @@ export async function locateAndSearch(
   search: typeof overpassSearch = overpassSearch,
 ): Promise<PlaceData[]> {
   const geo = await geocoder(input.city, input.state, requestId ? { requestId } : {})
-  return search(input, geo)
+  return search(input, geo, requestId)
 }
 
 export async function searchProspects(input: ProspectingSearchInput, userId: string, requestId?: string) {

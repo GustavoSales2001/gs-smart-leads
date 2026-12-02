@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { Bell, ChevronDown, Search } from 'lucide-react'
+import { Bell, Menu, Search } from 'lucide-react'
 import type { ChangeEvent } from 'react'
 
 type Props = {
@@ -13,9 +13,11 @@ type Props = {
   onCloseNotifications: () => void
   onReadNotification: (id: string) => void
   onOpenLead: () => void
+  onToggleMenu: () => void
+  mobileNavOpen: boolean
 }
 
-export function Header({ title, search, onSearch, notificationOpen, notificationRead, notifications, onToggleNotifications, onCloseNotifications, onReadNotification, onOpenLead }: Props) {
+export function Header({ title, search, onSearch, onToggleMenu, mobileNavOpen, notificationOpen, notificationRead, notifications, onToggleNotifications, onCloseNotifications, onReadNotification, onOpenLead }: Props) {
   const searchInput = useRef<HTMLInputElement>(null)
   const handleSearch = (event: ChangeEvent<HTMLInputElement>) => onSearch(event.target.value)
 
@@ -32,6 +34,7 @@ export function Header({ title, search, onSearch, notificationOpen, notification
 
   return (
     <header className="topbar">
+      <button className="icon-button mobile-menu-button" type="button" aria-label={mobileNavOpen ? 'Fechar menu de navegação' : 'Abrir menu de navegação'} aria-controls="primary-navigation" aria-expanded={mobileNavOpen} onClick={onToggleMenu}><Menu size={21} /></button>
       <div className="mobile-brand"><span className="brand-mark">GS</span><strong>Smart Leads</strong></div>
       <div className="breadcrumb"><span>Workspace</span><span className="breadcrumb-slash">/</span><strong>{title}</strong></div>
       <div className="topbar-actions">
@@ -57,11 +60,10 @@ export function Header({ title, search, onSearch, notificationOpen, notification
           )}
         </div>
         <span className="topbar-divider" />
-        <button className="profile-button" type="button" onClick={() => window.alert('Perfil do administrador · admin@gssolucoes.com.br')}>
+        <div className="profile-button" role="group" aria-label="Conta conectada">
           <span className="profile-avatar">GS</span>
           <span className="profile-copy"><strong>Conta conectada</strong><small>Administrador</small></span>
-          <ChevronDown size={15} />
-        </button>
+        </div>
       </div>
     </header>
   )

@@ -6,7 +6,7 @@ import type { ProspectingSearchInput } from '../schemas/prospecting.schema.js'
 export function createSearchController(service: typeof searchProspects = searchProspects): RequestHandler<Record<string, string>, unknown, ProspectingSearchInput> {
   return async (req, res) => {
     const { id } = getAuthenticatedUser(req)
-    res.status(200).json(await service(req.body, id))
+    res.status(200).json(await service(req.body, id, String(req.id)))
   }
 }
 export const search = createSearchController()

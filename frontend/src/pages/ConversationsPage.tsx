@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft, CheckCheck, ChevronDown, MoreHorizontal, Paperclip, Phone, Search,
   Send, Smile, Sparkles, UserRound, Video,
@@ -9,6 +9,8 @@ import type { Contact } from '../types'
 type Props = {
   contacts: Contact[]
   selectedContact: Contact
+  openSelectedOnMobile?: boolean
+  onMobileChatOpened?: () => void
   onSelectContact: (id: string) => void
   onSendMessage: (body: string) => void
   onUpdateStatus: (id: string, status: string) => void
@@ -16,16 +18,23 @@ type Props = {
   onToast: (message: string) => void
 }
 
-export function ConversationsPage({ contacts, selectedContact, onSelectContact, onSendMessage, onUpdateStatus, onDeleteConversation, onToast }: Props) {
+export function ConversationsPage({ contacts, selectedContact, openSelectedOnMobile = false, onMobileChatOpened, onSelectContact, onSendMessage, onUpdateStatus, onDeleteConversation, onToast }: Props) {
   const [message, setMessage] = useState('')
   const [filter, setFilter] = useState('Todas')
   const [contactSearch, setContactSearch] = useState('')
+  const [mobileChatOpen, setMobileChatOpen] = useState(false)
   const [mobileDetails, setMobileDetails] = useState(false)
   const filteredContacts = useMemo(() => contacts.filter((contact) => {
     const matchesFilter = filter !== 'Não lidas' || contact.unread > 0
     const matchesSearch = `${contact.name} ${contact.company}`.toLowerCase().includes(contactSearch.toLowerCase())
     return matchesFilter && matchesSearch
   }), [contacts, contactSearch, filter])
+
+  useEffect(() => {
+    if (!openSelectedOnMobile) return
+    setMobileChatOpen(true)
+    onMobileChatOpened?.()
+  }, [openSelectedOnMobile, onMobileChatOpened])
 
   const submitMessage = () => {
     const body = message.trim()
@@ -41,7 +50,7 @@ export function ConversationsPage({ contacts, selectedContact, onSelectContact, 
         <label className="conversation-search"><Search size={15} /><input placeholder="Buscar conversa..." aria-label="Buscar conversa" value={contactSearch} onChange={(event) => setContactSearch(event.target.value)} /></label>
         <div className="conversation-filters">{['Todas', 'Não lidas'].map((item) => <button className={filter === item ? 'filter-active' : ''} key={item} type="button" onClick={() => setFilter(item)}>{item}{item === 'Não lidas' && <span>3</span>}</button>)}</div>
         <div className="contact-list">
-          {filteredContacts.map((contact) => <button key={contact.id} type="button" className={`contact-item ${selectedContact.id === contact.id ? 'contact-selected' : ''}`} onClick={() => onSelectContact(contact.id)}>
+          {filteredContacts.map((contact) => <button key={contact.id} type="button" className={`contact-item ${selectedContact.id === contact.id ? 'contact-selected' : ''}`} onClick={() => { onSelectContact(contact.id); setMobileChatOpen(true); setMobileDetails(false) }}>
             <Avatar initials={contact.initials} color={contact.color} size="large" /><span className="contact-summary"><span className="contact-top"><strong>{contact.name}</strong><time>{contact.time}</time></span><span className="contact-company">{contact.company}</span><span className="contact-last-message">{contact.lastMessage}</span></span>{contact.unread > 0 && <span className="unread-badge">{contact.unread}</span>}
           </button>)}
           {!filteredContacts.length && <div className="empty-contacts">Nenhuma conversa nesta lista.</div>}
@@ -49,12 +58,12 @@ export function ConversationsPage({ contacts, selectedContact, onSelectContact, 
         <div className="inbox-footer"><span className="online-indicator" /> Caixa de entrada atualizada</div>
       </aside>
 
-      <section className={`chat-panel ${mobileDetails ? 'chat-hidden-mobile' : ''}`}>
+      <section className={`chat-panel ${!mobileChatOpen || mobileDetails ? 'chat-hidden-mobile' : ''}`}>
         <div className="chat-header">
-          <button className="mobile-back" type="button" aria-label="Voltar às conversas" onClick={() => setMobileDetails(true)}><ArrowLeft size={18} /></button>
+          <button className="mobile-back" type="button" aria-label="Voltar às conversas" onClick={() => { setMobileDetails(false); setMobileChatOpen(false) }}><ArrowLeft size={18} /></button>
           <Avatar initials={selectedContact.initials} color={selectedContact.color} />
           <div className="chat-contact-heading"><strong>{selectedContact.name}</strong><span><i className="online-indicator" /> {selectedContact.company}</span></div>
-          <div className="chat-actions"><button type="button" aria-label="Iniciar ligação" onClick={() => onToast(`Ligação com ${selectedContact.name} simulada.`)}><Phone size={17} /></button><button type="button" aria-label="Iniciar videochamada" onClick={() => onToast(`Videochamada com ${selectedContact.name} simulada.`)}><Video size={18} /></button><span className="action-divider" /><button type="button" aria-label="Mais opções" onClick={() => onToast('Mais opções da conversa')}><MoreHorizontal size={19} /></button><button className="lead-details-toggle" type="button" onClick={() => setMobileDetails(true)}><UserRound size={16} /></button></div>
+          <div className="chat-actions"><button type="button" aria-label="Iniciar ligação" onClick={() => onToast(`Ligação com ${selectedContact.name} simulada.`)}><Phone size={17} /></button><button type="button" aria-label="Iniciar videochamada" onClick={() => onToast(`Videochamada com ${selectedContact.name} simulada.`)}><Video size={18} /></button><span className="action-divider" /><button type="button" aria-label="Mais opções" onClick={() => onToast('Mais opções da conversa')}><MoreHorizontal size={19} /></button><button className="lead-details-toggle" type="button" aria-label="Ver detalhes do lead" onClick={() => setMobileDetails(true)}><UserRound size={16} /></button></div>
         </div>
         <div className="chat-context"><span>{selectedContact.status === 'RESOLVED' ? 'Resolvida' : selectedContact.status === 'PENDING' ? 'Pendente' : 'Aberta'}</span><p>Mensagens registradas nesta conversa.</p></div>
         <div className="message-list" key={selectedContact.id}>
