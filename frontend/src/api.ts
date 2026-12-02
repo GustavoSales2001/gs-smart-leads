@@ -46,7 +46,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       const action = path.includes('/auth/register') ? 'criar o administrador' : path.includes('/auth/login') ? 'entrar' : 'concluir a operação'
       const requestId = response.headers.get('x-request-id')
       const reference = requestId ? ` Referência: ${requestId}.` : ` Código: ${apiError?.code || response.status}.`
-      throw new Error(`Não foi possível ${action} agora. O serviço encontrou uma falha interna. Tente novamente mais tarde ou informe este código ao suporte.${reference}`)
+      const publicMessage = apiError?.message || `Não foi possível ${action} agora. O serviço encontrou uma falha interna.`
+      throw new Error(`${publicMessage} Informe a referência ao suporte se o problema continuar.${reference}`)
     }
     throw new Error(apiError?.message || 'Falha ao comunicar com a API.')
   }
