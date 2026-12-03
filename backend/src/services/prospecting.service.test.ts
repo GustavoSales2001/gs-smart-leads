@@ -5,7 +5,7 @@ process.env.NODE_ENV ??= 'test'
 process.env.DATABASE_URL ??= 'postgresql://test:test@127.0.0.1:5432/test'
 process.env.JWT_SECRET ??= 'route-integration-tests-only-secret-32-chars'
 
-const { canEnrichSearch, deduplicatePlaces, describeExternalError, executeOverpassSearch, fetchOverpassWithFallback, geocodeLocation, isValidCnpj, locateAndSearch, normalizeOverpassElements, openCnpjFailure, overpassFailure, PROSPECTING_LIMITS, validateCnpj } = await import('./prospecting.service.js')
+const { canEnrichSearch, deduplicatePlaces, describeExternalError, executeOverpassSearch, fetchOverpassWithFallback, geocodeLocation, identifyWhatsApp, isValidCnpj, locateAndSearch, normalizeContactNumber, normalizeOverpassElements, openCnpjFailure, overpassFailure, PROSPECTING_LIMITS, validateCnpj } = await import('./prospecting.service.js')
 
 const place = (number: number, extras: Record<string, unknown> = {}) => ({
   osmId: `node/${number}`, osmUrl: `https://www.openstreetmap.org/node/${number}`, name: `Empresa ${number}`,
@@ -28,20 +28,20 @@ test('deduplica contatos confirmados, mas não elimina nomes sem identificadores
   assert.deepEqual(result.map((item) => item.osmId), ['node/1', 'node/3', 'node/4'])
 })
 
-test('normaliza restaurantes node/way/relation sem exigir dados de contato e remove duplicidade OSM', () => {
+test('normaliza restaurantes node/way/relation com WhatsApp explícito e remove duplicidade OSM', () => {
   const geo = { south: -23.1, west: -47.2, north: -22.7, east: -46.9, city: 'Campinas', state: 'São Paulo' }
   const elements = [
-    { type: 'node', id: 1001, lat: -22.9, lon: -47.06, tags: { amenity: 'restaurant', name: 'Restaurante Central' } },
-    { type: 'way', id: 2002, center: { lat: -22.91, lon: -47.07 }, tags: { amenity: 'fast_food', name: 'Lanchonete da Praça' } },
-    { type: 'relation', id: 3003, center: { lat: -22.92, lon: -47.08 }, tags: { amenity: 'cafe', name: 'Café da Estação' } },
-    { type: 'way', id: 4004, center: { lat: -22.93, lon: -47.09 }, tags: { amenity: 'food_court', name: 'Praça de Alimentação' } },
-    { type: 'node', id: 1001, lat: -22.9, lon: -47.06, tags: { amenity: 'restaurant', name: 'Restaurante Central' } },
+    { type: 'node', id: 1001, lat: -22.9, lon: -47.06, tags: { amenity: 'restaurant', name: 'Restaurante Central', 'contact:whatsapp': '+55 (19) 99999-0001' } },
+    { type: 'way', id: 2002, center: { lat: -22.91, lon: -47.07 }, tags: { amenity: 'fast_food', name: 'Lanchonete da Praça', whatsapp: '19999990002' } },
+    { type: 'relation', id: 3003, center: { lat: -22.92, lon: -47.08 }, tags: { amenity: 'cafe', name: 'Café da Estação', 'contact:whatsapp': '19999990003' } },
+    { type: 'way', id: 4004, center: { lat: -22.93, lon: -47.09 }, tags: { amenity: 'food_court', name: 'Praça de Alimentação', whatsapp: '19999990004' } },
+    { type: 'node', id: 1001, lat: -22.9, lon: -47.06, tags: { amenity: 'restaurant', name: 'Restaurante Central', 'contact:whatsapp': '+55 (19) 99999-0001' } },
     { type: 'node', id: 5005, lat: -22.9, lon: -47.06, tags: { amenity: 'pharmacy', name: 'Farmácia' } },
     { type: 'node', id: 6006, lat: -22.9, lon: -47.06, tags: { amenity: 'restaurant' } },
   ]
   const result = normalizeOverpassElements(elements, { segment: 'restaurants', keyword: '' }, geo)
   assert.deepEqual(result.items.map((item) => item.osmId), ['node/1001', 'way/2002', 'relation/3003', 'way/4004'])
-  assert.ok(result.items.every((item) => item.phone === null && item.website === null && item.email === null && item.whatsapp === null))
+  assert.ok(result.items.every((item) => item.whatsapp && item.website === null && item.email === null))
   assert.equal(result.metrics.elementsReceived, 7)
   assert.equal(result.metrics.classifiedForSegment, 5)
   assert.equal(result.metrics.normalized, 6)
@@ -49,17 +49,69 @@ test('normaliza restaurantes node/way/relation sem exigir dados de contato e rem
   assert.equal(result.metrics.droppedDuringNormalization, 1)
   assert.equal(result.metrics.dropReasons.missing_name, 1)
   assert.equal(result.metrics.removedDuplicateOsmId, 1)
+  assert.equal(result.metrics.droppedWithoutWhatsApp, 0)
   assert.equal(result.metrics.final, 4)
+})
+
+test('retorna somente WhatsApp explicitamente identificado e normaliza todas as tags de contato', () => {
+  const geo = { south: -23.1, west: -47.2, north: -22.7, east: -46.9, city: 'Campinas', state: 'São Paulo' }
+  const elements = [
+    { type: 'node', id: 8101, tags: { amenity: 'restaurant', name: 'A', 'contact:whatsapp': '+55 (11) 99999-0001', 'contact:phone': '(11) 3333-0001' } },
+    { type: 'node', id: 8102, tags: { amenity: 'restaurant', name: 'B', whatsapp: '11 99999-0002', phone: '(11) 3333-0002' } },
+    { type: 'node', id: 8103, tags: { amenity: 'restaurant', name: 'C', 'contact:whatsapp': '11999990003', 'contact:mobile': '(11) 99999-0003' } },
+    { type: 'node', id: 8104, tags: { amenity: 'restaurant', name: 'D', whatsapp: 'https://wa.me/5511999990004', mobile: '(11) 99999-0004' } },
+    { type: 'node', id: 8105, tags: { amenity: 'restaurant', name: 'Só telefone', phone: '(11) 3333-0005' } },
+    { type: 'node', id: 8106, tags: { amenity: 'restaurant', name: 'Sem contato' } },
+  ]
+  const result = normalizeOverpassElements(elements, { segment: 'restaurants', keyword: '' }, geo)
+  assert.deepEqual(result.items.map((item) => item.name), ['A', 'B', 'C', 'D'])
+  assert.deepEqual(result.items.map((item) => item.whatsapp), [
+    '+55 (11) 99999-0001', '+55 (11) 99999-0002', '+55 (11) 99999-0003', '+55 (11) 99999-0004',
+  ])
+  assert.deepEqual(result.items.map((item) => item.phone), [
+    '+55 (11) 3333-0001', '+55 (11) 3333-0002', '+55 (11) 99999-0003', '+55 (11) 99999-0004',
+  ])
+  assert.ok(result.items.every((item) => Boolean(item.whatsapp)))
+  assert.equal(result.metrics.droppedWithoutWhatsApp, 2)
+})
+
+test('normaliza números brasileiros e recusa números sem dígitos suficientes', () => {
+  assert.equal(normalizeContactNumber('(11) 99999-1234'), '+55 (11) 99999-1234')
+  assert.equal(normalizeContactNumber('+55 11 3333-1234'), '+55 (11) 3333-1234')
+  assert.equal(normalizeContactNumber('0055 21 98888-1234'), '+55 (21) 98888-1234')
+  assert.equal(normalizeContactNumber('9999-1234'), null)
+})
+
+test('hasWhatsApp é derivado apenas de um número WhatsApp explícito', () => {
+  assert.equal(identifyWhatsApp(place(1, { whatsapp: '+55 (11) 99999-0001' })).hasWhatsApp, true)
+  assert.equal(identifyWhatsApp(place(2, { phone: '+55 (11) 3333-0002' })).hasWhatsApp, false)
+  assert.equal(identifyWhatsApp(place(3)).hasWhatsApp, false)
+})
+
+test('deduplica IDs OSM antes de limitar a 20 e não conta telefone comum como WhatsApp', () => {
+  const geo = { south: -23.1, west: -47.2, north: -22.7, east: -46.9, city: 'Campinas', state: 'São Paulo' }
+  const elements = [
+    ...Array.from({ length: 22 }, (_, index) => ({ type: 'node', id: 8200 + index, tags: { amenity: 'restaurant', name: `Empresa ${index}`, whatsapp: `1199999${String(index).padStart(4, '0')}` } })),
+    { type: 'node', id: 8200, tags: { amenity: 'restaurant', name: 'Empresa repetida', whatsapp: '11999990000' } },
+    { type: 'node', id: 8300, tags: { amenity: 'restaurant', name: 'Apenas telefone', phone: '11988887777' } },
+  ]
+  const result = normalizeOverpassElements(elements, { segment: 'restaurants', keyword: '' }, geo)
+  assert.equal(result.items.length, PROSPECTING_LIMITS.results)
+  assert.equal(new Set(result.items.map((item) => item.osmId)).size, result.items.length)
+  assert.ok(result.items.every((item) => item.whatsapp))
+  assert.equal(result.metrics.removedDuplicateOsmId, 1)
+  assert.equal(result.metrics.droppedWithoutWhatsApp, 1)
+  assert.equal(result.metrics.droppedByLimit, 2)
 })
 
 test('consulta Overpass usa node/way/relation, tags alimentares e bounding box com resposta simulada', async () => {
   const geo = { south: -23.1, west: -47.2, north: -22.7, east: -46.9, city: 'Campinas', state: 'São Paulo' }
   const input = { city: 'Campinas', state: 'São Paulo', segment: 'restaurants' as const, keyword: '' }
   const payload = { elements: [
-    { type: 'node', id: 701, lat: -22.9, lon: -47.06, tags: { amenity: 'restaurant', name: 'Cantina Teste' } },
-    { type: 'way', id: 702, center: { lat: -22.9, lon: -47.06 }, tags: { amenity: 'fast_food', name: 'Lanchonete Teste' } },
-    { type: 'relation', id: 703, center: { lat: -22.9, lon: -47.06 }, tags: { amenity: 'cafe', name: 'Cafeteria Teste' } },
-    { type: 'node', id: 704, lat: -22.9, lon: -47.06, tags: { amenity: 'food_court', name: 'Alimentação Teste' } },
+    { type: 'node', id: 701, lat: -22.9, lon: -47.06, tags: { amenity: 'restaurant', name: 'Cantina Teste', whatsapp: '19999990001' } },
+    { type: 'way', id: 702, center: { lat: -22.9, lon: -47.06 }, tags: { amenity: 'fast_food', name: 'Lanchonete Teste', whatsapp: '19999990002' } },
+    { type: 'relation', id: 703, center: { lat: -22.9, lon: -47.06 }, tags: { amenity: 'cafe', name: 'Cafeteria Teste', whatsapp: '19999990003' } },
+    { type: 'node', id: 704, lat: -22.9, lon: -47.06, tags: { amenity: 'food_court', name: 'Alimentação Teste', whatsapp: '19999990004' } },
   ] }
   let capturedUrl = ''
   let capturedQuery = ''
@@ -71,6 +123,8 @@ test('consulta Overpass usa node/way/relation, tags alimentares e bounding box c
   const result = await executeOverpassSearch(input, geo, { request, requestId: 'mock-overpass-request' })
   assert.equal(new URL(capturedUrl).hostname, 'overpass-api.de')
   assert.match(capturedQuery, /nwr\["amenity"~"\^\(restaurant\|fast_food\|cafe\|food_court\|bar\|pub\)\$"\]/)
+  assert.match(capturedQuery, /\["contact:whatsapp"\]/)
+  assert.match(capturedQuery, /\["whatsapp"\]/)
   assert.match(capturedQuery, /\(-23\.1,-47\.2,-22\.7,-46\.9\)/)
   assert.match(capturedQuery, /out center 80/)
   assert.equal(result.metrics.elementsReceived, 4)

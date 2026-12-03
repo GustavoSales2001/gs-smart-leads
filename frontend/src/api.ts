@@ -6,7 +6,7 @@ export type ApiMessage = { id: string; body: string; direction: 'INBOUND' | 'OUT
 export type ApiConversation = { id: string; leadId: string | null; status: string; channel: string; subject: string | null; lead: ApiLead | null; messages?: ApiMessage[]; _count?: { messages: number }; lastMessageAt: string | null }
 export type ApiCampaign = { id: string; name: string; messageTemplate: string; status: string; scheduledAt: string | null }
 export type ApiProspect = {
-  id: string; osmId: string; osmUrl: string; name: string; category: string | null; address: string | null
+  id: string; osmId: string; osmUrl: string; name: string; category: string | null; hasWhatsApp: boolean; address: string | null
   neighborhood: string | null; city: string | null; state: string | null; postalCode: string | null
   latitude: number | null; longitude: number | null; phone: string | null; whatsapp: string | null
   website: string | null; email: string | null; socialLinks: Record<string, string> | null; cnpj: string | null
@@ -76,7 +76,7 @@ export const api = {
   notifications: () => request<List<{ id: string; title: string; body: string; createdAt: string; readAt: string | null }>>('/notifications?limit=20'),
   markNotificationRead: (id: string) => request(`/notifications/${id}/read`, { method: 'PATCH' }),
   prospectingUsage: () => request<ApiProspectingUsage>('/prospecting/usage'),
-  searchProspects: (input: { city: string; state: string; segment: string; keyword?: string }) => request<{ searchId: string; items: ApiProspect[]; summary: { total: number; withPhone: number; withWebsite: number; withCnpj: number }; limits: { results: number; enrichmentsPerSearch: number }; attribution: string }>('/prospecting/search', json(input)),
+  searchProspects: (input: { city: string; state: string; segment: string; keyword?: string }) => request<{ searchId: string; items: ApiProspect[]; summary: { total: number; withWhatsApp: number; withPhone: number; withWebsite: number; withCnpj: number }; limits: { results: number; enrichmentsPerSearch: number }; attribution: string }>('/prospecting/search', json(input)),
   enrichProspect: (searchId: string, businessId: string, cnpj?: string) => request<{ item: ApiProspect; enrichment: Record<string, unknown>; cached: boolean }>(`/prospecting/searches/${searchId}/businesses/${businessId}/enrich`, json(cnpj ? { cnpj } : {})),
   addProspectLead: (searchId: string, businessId: string, notes: string) => request<{ item: ApiLead; alreadyAdded: boolean }>(`/prospecting/searches/${searchId}/businesses/${businessId}/lead`, json({ notes })),
 }

@@ -28,6 +28,42 @@ type PlaceData = {
   website: string | null; email: string | null; socialLinks: Record<string, string>; cnpj: string | null
 }
 
+/** Normalize a number for storage/display. WhatsApp is only identified by its explicit OSM tags. */
+export function normalizeContactNumber(value: string | null): string | null {
+  if (!value) return null
+  let candidate = value.trim()
+  const whatsappUrl = candidate.match(/(?:wa\.me\/|phone=)(\+?[\d().\s-]+)/i)
+  if (whatsappUrl) candidate = whatsappUrl[1] ?? ''
+  else candidate = candidate.split(/[;,]/, 1)[0] ?? ''
+  candidate = candidate.replace(/\b(?:ext\.?|ramal|x)\s*\d+.*$/i, '')
+  let digits = candidate.replace(/\D/g, '')
+  const explicitlyInternational = candidate.trim().startsWith('+') || digits.startsWith('00')
+  if (digits.startsWith('00')) digits = digits.slice(2)
+  if (digits.length === 10 || digits.length === 11) digits = `55${digits}`
+  if (digits.startsWith('55')) {
+    if (digits.length !== 12 && digits.length !== 13) return null
+    const areaCode = digits.slice(2, 4)
+    const subscriber = digits.slice(4)
+    const formatted = subscriber.length === 9
+      ? `${subscriber.slice(0, 5)}-${subscriber.slice(5)}`
+      : `${subscriber.slice(0, 4)}-${subscriber.slice(4)}`
+    return `+55 (${areaCode}) ${formatted}`
+  }
+  return explicitlyInternational && digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null
+}
+
+function taggedContactNumber(tags: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const normalized = normalizeContactNumber(asText(tags[key]))
+    if (normalized) return normalized
+  }
+  return null
+}
+
+export function identifyWhatsApp<T extends { whatsapp: string | null }>(item: T): T & { hasWhatsApp: boolean } {
+  return { ...item, hasWhatsApp: Boolean(item.whatsapp) }
+}
+
 const segmentTags: Record<ProspectingSearchInput['segment'], Array<[string, string]>> = {
   restaurants: [['amenity', 'restaurant|fast_food|cafe|food_court|bar|pub']],
   beauty: [['shop', 'hairdresser|beauty']],
@@ -242,8 +278,8 @@ function parsePlace(item: Record<string, unknown>, geo: Geo): PlaceData | null {
     city: tagValue(tags, 'addr:city') || geo.city, state: tagValue(tags, 'addr:state') || geo.state,
     postalCode: tagValue(tags, 'addr:postcode'),
     latitude: Number.isFinite(lat) ? lat : null, longitude: Number.isFinite(lon) ? lon : null,
-    phone: tagValue(tags, 'contact:phone', 'phone'),
-    whatsapp: tagValue(tags, 'contact:whatsapp', 'whatsapp'),
+    phone: taggedContactNumber(tags, 'contact:phone', 'phone', 'contact:mobile', 'mobile'),
+    whatsapp: taggedContactNumber(tags, 'contact:whatsapp', 'whatsapp'),
     website: tagValue(tags, 'contact:website', 'website'), email: tagValue(tags, 'contact:email', 'email'),
     socialLinks, cnpj,
   }
@@ -259,7 +295,8 @@ function deduplicatePlacesWithStats(items: PlaceData[]): DeduplicationResult {
   const unique = items.filter((item) => {
     if (osmIds.has(item.osmId)) { duplicateOsmIds += 1; return false }
     osmIds.add(item.osmId)
-    const identity = item.phone ? `phone:${normalizeKey(item.phone)}`
+    const identity = item.whatsapp ? `whatsapp:${normalizeKey(item.whatsapp)}`
+      : item.phone ? `phone:${normalizeKey(item.phone)}`
       : item.email ? `email:${normalizeKey(item.email)}`
         : item.address ? `name-address:${normalizeKey(item.name)}:${normalizeKey(item.address)}` : ''
     if (identity && identities.has(identity)) { duplicateIdentities += 1; return false }
@@ -307,7 +344,8 @@ export function normalizeOverpassElements(elements: unknown[], input: Pick<Prosp
   const classified = normalized.filter(({ source }) => matchesSegment(source, input.segment))
   const keyword = (input.keyword || '').trim().toLocaleLowerCase('pt-BR')
   const keywordMatched = classified.map(({ place }) => place).filter((place) => !keyword || `${place.name} ${place.category || ''}`.toLocaleLowerCase('pt-BR').includes(keyword))
-  const deduplicated = deduplicatePlacesWithStats(keywordMatched)
+  const withWhatsApp = keywordMatched.filter((place) => Boolean(place.whatsapp))
+  const deduplicated = deduplicatePlacesWithStats(withWhatsApp)
   return {
     items: deduplicated.items,
     metrics: {
@@ -318,6 +356,8 @@ export function normalizeOverpassElements(elements: unknown[], input: Pick<Prosp
       droppedDuringNormalization: received - normalized.length,
       dropReasons,
       droppedByKeyword: classified.length - keywordMatched.length,
+      identifiedWhatsApp: withWhatsApp.length,
+      droppedWithoutWhatsApp: keywordMatched.length - withWhatsApp.length,
       removedDuplicateOsmId: deduplicated.duplicateOsmIds,
       removedDuplicateIdentity: deduplicated.duplicateIdentities,
       droppedByLimit: deduplicated.overLimit,
@@ -412,7 +452,7 @@ export async function executeOverpassSearch(
   const bbox = `(${geo.south},${geo.west},${geo.north},${geo.east})`
   const keywordPattern = (input.keyword || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/"/g, '\\"')
   const keywordFilter = keywordPattern ? `["name"~".*${keywordPattern}.*",i]` : ''
-  const clauses = segmentTags[input.segment].map(([key, value]) => `nwr["${key}"~"^(${value})$"]${keywordFilter}${bbox};`).join('\n')
+  const clauses = segmentTags[input.segment].flatMap(([key, value]) => ['contact:whatsapp', 'whatsapp'].map((whatsappKey) => `nwr["${key}"~"^(${value})$"]["${whatsappKey}"]${keywordFilter}${bbox};`)).join('\n')
   const query = `[out:json][timeout:25][maxsize:67108864];(${clauses});out center 80;`
   const response = await fetchOverpassWithFallback(query, options.request ?? fetch, options.requestId)
   if (!response || !response.ok) throw overpassFailure(response?.status)
@@ -431,10 +471,10 @@ export async function executeOverpassSearch(
 }
 
 async function overpassSearch(input: ProspectingSearchInput, geo: Geo, requestId?: string): Promise<PlaceData[]> {
-  const cacheKey = `${input.city.toLowerCase()}|${input.state.toLowerCase()}|${input.segment}|${(input.keyword || '').toLowerCase()}`
+  const cacheKey = `whatsapp-v1|${input.city.toLowerCase()}|${input.state.toLowerCase()}|${input.segment}|${(input.keyword || '').toLowerCase()}`
   const cached = overpassCache.get(cacheKey)
   if (cached && Date.now() - cached.at < 15 * 60_000) {
-    logger.info({ event: 'prospecting_results_processed', stage: 'overpass', provider: 'cache', httpStatus: null, durationMs: 0, requestId, elementsReceived: 0, normalized: cached.items.length, classifiedForSegment: cached.items.length, droppedNotInSegment: 0, droppedDuringNormalization: 0, droppedByKeyword: 0, removedDuplicateOsmId: 0, removedDuplicateIdentity: 0, droppedByLimit: 0, final: cached.items.length, cached: true }, 'Resultados de prospecção recuperados do cache')
+    logger.info({ event: 'prospecting_results_processed', stage: 'overpass', provider: 'cache', httpStatus: null, durationMs: 0, requestId, elementsReceived: 0, normalized: cached.items.length, classifiedForSegment: cached.items.length, droppedNotInSegment: 0, droppedDuringNormalization: 0, droppedByKeyword: 0, identifiedWhatsApp: cached.items.filter((item) => item.whatsapp).length, droppedWithoutWhatsApp: 0, removedDuplicateOsmId: 0, removedDuplicateIdentity: 0, droppedByLimit: 0, final: cached.items.length, cached: true }, 'Resultados de prospecção recuperados do cache')
     return cached.items
   }
   const existing = inFlight.get(cacheKey)
@@ -489,8 +529,9 @@ export async function searchProspects(input: ProspectingSearchInput, userId: str
     })
     const items = await prisma.prospectingSearchItem.findMany({ where: { searchId: search.id }, orderBy: { position: 'asc' }, include: { business: { include: { lead: true } } } }).then((rows) => rows.map((row) => row.business))
     logger.info({ operation: 'prospecting.search', searchId: search.id, userId, resultCount: items.length, segment: input.segment }, 'Pesquisa de prospecção concluída')
-    const summary = { total: items.length, withPhone: items.filter((item) => item.phone).length, withWebsite: items.filter((item) => item.website).length, withCnpj: items.filter((item) => item.cnpj).length }
-    return { searchId: search.id, items, summary, limits: PROSPECTING_LIMITS, attribution: '© OpenStreetMap contributors · ODbL' }
+    const results = items.map(identifyWhatsApp)
+    const summary = { total: results.length, withWhatsApp: results.filter((item) => item.hasWhatsApp).length, withPhone: results.filter((item) => item.phone).length, withWebsite: results.filter((item) => item.website).length, withCnpj: results.filter((item) => item.cnpj).length }
+    return { searchId: search.id, items: results, summary, limits: PROSPECTING_LIMITS, attribution: '© OpenStreetMap contributors · ODbL' }
   } catch (error) {
     await prisma.prospectingSearch.update({ where: { id: search.id }, data: { status: ProspectingSearchStatus.FAILED, runningUserId: null, completedAt: new Date() } }).catch(() => undefined)
     throw error
@@ -528,7 +569,7 @@ export async function enrichProspect(searchId: string, businessId: string, userI
   if (!rawCnpj) throw new AppError('Informe o CNPJ confirmado para consultar. O sistema não estima CNPJs.', 400, 'CNPJ_REQUIRED')
   const cnpj = validateCnpj(rawCnpj)
   if (association.business.cnpj && association.business.cnpj !== cnpj) throw new AppError('O CNPJ informado difere do CNPJ identificado na fonte. Confira antes de associar.', 409, 'CNPJ_MISMATCH')
-  if (association.business.cnpjData) return { item: association.business, enrichment: association.business.cnpjData, cached: true }
+  if (association.business.cnpjData) return { item: identifyWhatsApp(association.business), enrichment: association.business.cnpjData, cached: true }
   if (!canEnrichSearch(association.search.enrichmentCount)) throw new AppError('Esta pesquisa atingiu o limite de 5 consultas de CNPJ.', 429, 'ENRICHMENT_LIMIT_REACHED')
 
   const claimed = await prisma.prospectingSearch.updateMany({ where: { id: searchId, userId, status: ProspectingSearchStatus.COMPLETED, enrichmentCount: { lt: PROSPECTING_LIMITS.enrichmentsPerSearch } }, data: { enrichmentCount: { increment: 1 } } })
@@ -540,7 +581,7 @@ export async function enrichProspect(searchId: string, businessId: string, userI
     const data = cnpjSummary(await response.json())
     const item = await prisma.prospectingBusiness.update({ where: { id: businessId }, data: { cnpj, cnpjData: data as Prisma.InputJsonValue, cnpjSource: 'openCNPJ', enrichedAt: new Date() } })
     logger.info({ operation: 'prospecting.enrich', searchId, businessId, status: 200 }, 'Estabelecimento enriquecido pelo openCNPJ')
-    return { item, enrichment: data, cached: false }
+    return { item: identifyWhatsApp(item), enrichment: data, cached: false }
   } catch (error) {
     logger.warn({ operation: 'prospecting.enrich', searchId, businessId, errorCode: error instanceof AppError ? error.code : 'UPSTREAM_ERROR' }, 'Consulta openCNPJ não concluída')
     if (error instanceof AppError) throw error
